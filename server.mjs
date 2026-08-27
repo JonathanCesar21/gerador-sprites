@@ -1,0 +1,2708 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { basename, extname, join, normalize, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { createClient } from "@supabase/supabase-js";
+
+const ROOT = resolve(".");
+
+function loadDotEnv() {
+  const envPath = join(ROOT, ".env");
+  if (!existsSync(envPath)) return;
+  const lines = readFileSync(envPath, "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const separator = trimmed.indexOf("=");
+    if (separator === -1) continue;
+    const key = trimmed.slice(0, separator).trim();
+    let value = trimmed.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+loadDotEnv();
+
+const PORT = Number(process.env.PORT || 4173);
+const DB_PATH = join(ROOT, "data", "sprite-pipeline.sqlite");
+const SUPABASE_URL = process.env.SUPABASE_URL || "";
+const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "";
+const SUPABASE_BUCKET = process.env.SUPABASE_BUCKET || "sprite-pipeline";
+const SUPABASE_STORAGE_PUBLIC = process.env.SUPABASE_STORAGE_PUBLIC === "true";
+const supabase = SUPABASE_URL && SUPABASE_SECRET_KEY
+  ? createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  })
+  : null;
+let supabaseFailure = null;
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+const SCANNED_REFERENCE_DIRS = [
+  "docs/art",
+  "docs/art/sprite-previews",
+  "docs/art/production-sheets",
+  "src/assets",
+  "art-pipeline/references",
+];
+
+mkdirSync(join(ROOT, "data"), { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+db.exec("PRAGMA journal_mode = WAL;");
+db.exec("PRAGMA foreign_keys = ON;");
+
+function isSupabaseEnabled() {
+  return Boolean(supabase);
+}
+
+function supabaseStatus() {
+  if (supabaseFailure) return supabaseFailure.status;
+  if (!SUPABASE_URL && SUPABASE_SECRET_KEY) return "missing_url";
+  if (!SUPABASE_SECRET_KEY && SUPABASE_URL) return "missing_secret";
+  if (!SUPABASE_URL && !SUPABASE_SECRET_KEY) return "disabled";
+  return "enabled";
+}
+
+function classifySupabaseError(error) {
+  const message = error?.message || String(error);
+  if (message.includes("Could not find the table") || message.includes("schema cache")) {
+    return { status: "schema_missing", message };
+  }
+  if (message.includes("Invalid API key") || message.includes("JWT")) {
+    return { status: "auth_error", message };
+  }
+  return { status: "connection_error", message };
+}
+
+function shouldUseSupabase() {
+  return isSupabaseEnabled() && !supabaseFailure;
+}
+
+function now() {
+  return new Date().toISOString();
+}
+
+function relPath(filePath) {
+  return relative(ROOT, resolve(filePath)).replaceAll("\\", "/");
+}
+
+function safeResolve(inputPath) {
+  const cleanInput = String(inputPath || "").replaceAll("/", sep);
+  const full = resolve(ROOT, normalize(cleanInput));
+  if (full !== ROOT && !full.startsWith(ROOT + sep)) {
+    throw Object.assign(new Error("Path outside workspace."), { statusCode: 400 });
+  }
+  return full;
+}
+
+function readJson(filePath, fallback) {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(filePath, value) {
+  mkdirSync(resolve(filePath, ".."), { recursive: true });
+  writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
+}
+
+function ensureSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS characters (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      family TEXT DEFAULT '',
+      role TEXT DEFAULT '',
+      tier TEXT DEFAULT '',
+      first_stage INTEGER DEFAULT 1,
+      facing TEXT DEFAULT 'right',
+      master_frame TEXT DEFAULT '256x256',
+      runtime_frame TEXT DEFAULT '128x128',
+      palette_json TEXT DEFAULT '{}',
+      silhouette TEXT DEFAULT '',
+      outfit TEXT DEFAULT '',
+      weapon TEXT DEFAULT '',
+      approval_status TEXT DEFAULT 'planned',
+      version INTEGER DEFAULT 1,
+      next_action TEXT DEFAULT 'Criar conceito',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS states (
+      character_id TEXT NOT NULL,
+      state TEXT NOT NULL,
+      status TEXT DEFAULT 'planned',
+      path TEXT,
+      storage_bucket TEXT,
+      storage_path TEXT,
+      public_url TEXT,
+      version INTEGER DEFAULT 1,
+      frames INTEGER,
+      fps INTEGER,
+      validation_report TEXT,
+      contact_sheet TEXT,
+      animated_preview TEXT,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (character_id, state),
+      FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS assets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT NOT NULL,
+      state TEXT NOT NULL,
+      path TEXT UNIQUE,
+      storage_bucket TEXT,
+      storage_path TEXT UNIQUE,
+      public_url TEXT,
+      kind TEXT DEFAULT 'source',
+      status TEXT DEFAULT 'draft',
+      frame_count INTEGER,
+      fps INTEGER,
+      validation_report TEXT,
+      contact_sheet TEXT,
+      animated_preview TEXT,
+      export_path TEXT,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS references_gallery (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT,
+      title TEXT NOT NULL,
+      path TEXT UNIQUE,
+      storage_bucket TEXT,
+      storage_path TEXT UNIQUE,
+      public_url TEXT,
+      kind TEXT DEFAULT 'style reference',
+      priority TEXT DEFAULT 'auxiliary',
+      classification_json TEXT DEFAULT '[]',
+      notes TEXT DEFAULT '',
+      active INTEGER DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT NOT NULL,
+      state TEXT NOT NULL,
+      kind TEXT DEFAULT 'regeneration',
+      status TEXT NOT NULL,
+      instruction TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      source_asset_path TEXT,
+      output_path TEXT,
+      raw_output_path TEXT,
+      validation_report TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id TEXT NOT NULL,
+      state TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      job_id INTEGER,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
+      FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE SET NULL
+    );
+  `);
+
+  ensureSqliteColumn("states", "storage_bucket", "TEXT");
+  ensureSqliteColumn("states", "storage_path", "TEXT");
+  ensureSqliteColumn("states", "public_url", "TEXT");
+  ensureSqliteColumn("assets", "storage_bucket", "TEXT");
+  ensureSqliteColumn("assets", "storage_path", "TEXT");
+  ensureSqliteColumn("assets", "public_url", "TEXT");
+  ensureSqliteColumn("references_gallery", "storage_bucket", "TEXT");
+  ensureSqliteColumn("references_gallery", "storage_path", "TEXT");
+  ensureSqliteColumn("references_gallery", "public_url", "TEXT");
+}
+
+function ensureSqliteColumn(table, column, type) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
+  if (!columns.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+}
+
+function upsertCharacter(character) {
+  const stamp = now();
+  db.prepare(`
+    INSERT INTO characters (
+      id, display_name, family, role, tier, first_stage, facing, master_frame, runtime_frame,
+      palette_json, silhouette, outfit, weapon, approval_status, version, next_action, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      display_name=excluded.display_name,
+      family=excluded.family,
+      role=excluded.role,
+      tier=excluded.tier,
+      first_stage=excluded.first_stage,
+      facing=excluded.facing,
+      master_frame=excluded.master_frame,
+      runtime_frame=excluded.runtime_frame,
+      palette_json=excluded.palette_json,
+      silhouette=excluded.silhouette,
+      outfit=excluded.outfit,
+      weapon=excluded.weapon,
+      approval_status=excluded.approval_status,
+      version=excluded.version,
+      next_action=excluded.next_action,
+      updated_at=excluded.updated_at
+  `).run(
+    character.id,
+    character.displayName || character.display_name || character.id,
+    character.family || "",
+    character.role || "",
+    character.tier || "",
+    Number(character.firstStage || character.first_stage || 1),
+    character.facing || "right",
+    character.masterFrame || character.master_frame || "256x256",
+    character.runtimeFrame || character.runtime_frame || "128x128",
+    JSON.stringify(character.palette || character.palette_json || {}),
+    character.silhouette || "",
+    character.outfit || "",
+    character.weapon || "",
+    character.approvalStatus || character.approval_status || "planned",
+    Number(character.version || 1),
+    character.nextAction || character.next_action || nextActionForStatus(character.approvalStatus || character.approval_status || "planned"),
+    stamp,
+    stamp,
+  );
+}
+
+function upsertState(characterId, stateName, state) {
+  const stamp = now();
+  db.prepare(`
+    INSERT INTO states (
+      character_id, state, status, path, storage_bucket, storage_path, public_url, version, frames, fps, validation_report,
+      contact_sheet, animated_preview, notes, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(character_id, state) DO UPDATE SET
+      status=excluded.status,
+      path=excluded.path,
+      storage_bucket=excluded.storage_bucket,
+      storage_path=excluded.storage_path,
+      public_url=excluded.public_url,
+      version=excluded.version,
+      frames=excluded.frames,
+      fps=excluded.fps,
+      validation_report=excluded.validation_report,
+      contact_sheet=excluded.contact_sheet,
+      animated_preview=excluded.animated_preview,
+      notes=excluded.notes,
+      updated_at=excluded.updated_at
+  `).run(
+    characterId,
+    stateName,
+    state?.status || "planned",
+    state?.path || null,
+    state?.storageBucket || state?.storage_bucket || null,
+    state?.storagePath || state?.storage_path || null,
+    state?.publicUrl || state?.public_url || null,
+    Number(state?.version || 1),
+    state?.frames || null,
+    state?.fps || null,
+    state?.validationReport || state?.validation_report || null,
+    state?.contactSheet || state?.contact_sheet || null,
+    state?.animatedPreview || state?.animated_preview || null,
+    state?.notes || "",
+    stamp,
+    stamp,
+  );
+}
+
+function upsertAsset(asset) {
+  const stamp = now();
+  const existing = asset.storagePath
+    ? db.prepare("SELECT id FROM assets WHERE storage_path = ?").get(asset.storagePath)
+    : db.prepare("SELECT id FROM assets WHERE path = ?").get(asset.path);
+  if (existing) {
+    db.prepare(`
+      UPDATE assets
+      SET character_id=?, state=?, path=?, storage_bucket=?, storage_path=?, public_url=?, kind=?, status=?, frame_count=?, fps=?, validation_report=?,
+          contact_sheet=?, animated_preview=?, export_path=?, notes=?, updated_at=?
+      WHERE id=?
+    `).run(
+      asset.characterId,
+      asset.state,
+      asset.path || null,
+      asset.storageBucket || null,
+      asset.storagePath || null,
+      asset.publicUrl || null,
+      asset.kind || "source",
+      asset.status || "draft",
+      asset.frameCount || null,
+      asset.fps || null,
+      asset.validationReport || null,
+      asset.contactSheet || null,
+      asset.animatedPreview || null,
+      asset.exportPath || null,
+      asset.notes || "",
+      stamp,
+      existing.id,
+    );
+    return existing.id;
+  }
+
+  return Number(db.prepare(`
+    INSERT INTO assets (
+      character_id, state, path, storage_bucket, storage_path, public_url, kind, status, frame_count, fps, validation_report,
+      contact_sheet, animated_preview, export_path, notes, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    asset.characterId,
+    asset.state,
+    asset.path || null,
+    asset.storageBucket || null,
+    asset.storagePath || null,
+    asset.publicUrl || null,
+    asset.kind || "source",
+    asset.status || "draft",
+    asset.frameCount || null,
+    asset.fps || null,
+    asset.validationReport || null,
+    asset.contactSheet || null,
+    asset.animatedPreview || null,
+    asset.exportPath || null,
+    asset.notes || "",
+    stamp,
+    stamp,
+  ).lastInsertRowid);
+}
+
+function addReference(reference) {
+  const stamp = now();
+  const existing = reference.storagePath
+    ? db.prepare("SELECT id FROM references_gallery WHERE storage_path = ?").get(reference.storagePath)
+    : reference.path
+    ? db.prepare("SELECT id FROM references_gallery WHERE path = ?").get(reference.path)
+    : db.prepare("SELECT id FROM references_gallery WHERE path IS NULL AND title = ? AND COALESCE(character_id, '') = COALESCE(?, '')")
+      .get(reference.title, reference.characterId || null);
+  if (existing) {
+    db.prepare(`
+      UPDATE references_gallery
+      SET character_id=?, title=?, path=?, storage_bucket=?, storage_path=?, public_url=?,
+          kind=?, priority=?, classification_json=?, notes=?, active=?, updated_at=?
+      WHERE id=?
+    `).run(
+      reference.characterId || null,
+      reference.title,
+      reference.path || null,
+      reference.storageBucket || null,
+      reference.storagePath || null,
+      reference.publicUrl || null,
+      reference.kind || "style reference",
+      reference.priority || "auxiliary",
+      JSON.stringify(reference.classification || []),
+      reference.notes || "",
+      reference.active === false ? 0 : 1,
+      stamp,
+      existing.id,
+    );
+    return existing.id;
+  }
+
+  return Number(db.prepare(`
+    INSERT INTO references_gallery (
+      character_id, title, path, storage_bucket, storage_path, public_url,
+      kind, priority, classification_json, notes, active, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    reference.characterId || null,
+    reference.title,
+    reference.path || null,
+    reference.storageBucket || null,
+    reference.storagePath || null,
+    reference.publicUrl || null,
+    reference.kind || "style reference",
+    reference.priority || "auxiliary",
+    JSON.stringify(reference.classification || []),
+    reference.notes || "",
+    reference.active === false ? 0 : 1,
+    stamp,
+    stamp,
+  ).lastInsertRowid);
+}
+
+function dedupeReferences() {
+  const duplicates = db.prepare(`
+    SELECT id
+    FROM (
+      SELECT id,
+        ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(path, ''), title, COALESCE(character_id, '')
+          ORDER BY id
+        ) AS row_number
+      FROM references_gallery
+    )
+    WHERE row_number > 1
+  `).all();
+  for (const duplicate of duplicates) {
+    db.prepare("DELETE FROM references_gallery WHERE id = ?").run(duplicate.id);
+  }
+}
+
+function seedFromCatalog() {
+  const catalogPath = join(ROOT, "art-pipeline", "catalog", "monsters.json");
+  const catalog = readJson(catalogPath, { monsters: [] });
+  for (const monster of catalog.monsters || []) {
+    upsertCharacter(monster);
+    const states = monster.states || {};
+    for (const [stateName, state] of Object.entries(states)) {
+      upsertState(monster.id, stateName, state);
+      if (state?.path && existsSync(safeResolve(state.path))) {
+        upsertAsset({
+          characterId: monster.id,
+          state: stateName,
+          path: state.path,
+          kind: "source",
+          status: state.status || "draft",
+          frameCount: state.frames || null,
+          fps: state.fps || null,
+          validationReport: state.validationReport || null,
+          contactSheet: state.contactSheet || null,
+          animatedPreview: state.animatedPreview || null,
+          notes: state.notes || "",
+        });
+      }
+    }
+
+    for (const reference of monster.auxiliaryReferences || []) {
+      addReference({
+        characterId: monster.id,
+        title: reference.title || reference.id || reference.path || `${monster.id} reference`,
+        path: reference.path && existsSync(safeResolve(reference.path)) ? reference.path : null,
+        kind: reference.kind || "style reference",
+        priority: reference.priority || (reference.kind?.includes("identity") ? "identity" : "auxiliary"),
+        classification: reference.classification || [reference.kind || "style reference"],
+        notes: reference.notes || "",
+        active: reference.active !== false,
+      });
+    }
+  }
+
+  const indexPath = join(ROOT, "art-pipeline", "references", "reference-index.json");
+  const index = readJson(indexPath, { conversationReferences: [] });
+  for (const reference of index.conversationReferences || []) {
+    addReference({
+      characterId: reference.characterId || null,
+      title: reference.id || "conversation-reference",
+      path: reference.path || null,
+      kind: reference.classification?.[0] || "identity reference",
+      priority: reference.priority || "auxiliary",
+      classification: reference.classification || [],
+      notes: reference.notes || "",
+    });
+  }
+}
+
+function classifyReference(filePath) {
+  const path = relPath(filePath);
+  const lower = path.toLowerCase();
+  if (lower.includes("/style-lock/")) return ["identity reference", "style reference", "palette reference"];
+  if (lower.includes("/style-library/")) return ["style reference", "palette reference"];
+  if (lower.includes("/production-sheets/")) return ["animation reference", "framing reference"];
+  if (lower.includes("/sprite-previews/")) return ["animation reference", "proportion reference"];
+  if (lower.includes("/src/assets/")) return ["runtime reference", "style reference"];
+  return ["style reference"];
+}
+
+function walkFiles(dir) {
+  if (!existsSync(dir)) return [];
+  const entries = readdirSync(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...walkFiles(full));
+    if (entry.isFile()) files.push(full);
+  }
+  return files;
+}
+
+function scanReferences() {
+  for (const referenceDir of SCANNED_REFERENCE_DIRS) {
+    const fullDir = safeResolve(referenceDir);
+    for (const file of walkFiles(fullDir)) {
+      if (!IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) continue;
+      const path = relPath(file);
+      const classification = classifyReference(file);
+      addReference({
+        title: path.split("/").at(-1),
+        path,
+        kind: classification[0],
+        priority: path.includes("/style-lock/") ? "identity" : "auxiliary",
+        classification,
+        notes: `Auto scanned from ${referenceDir}.`,
+      });
+    }
+  }
+}
+
+function nextActionForStatus(status) {
+  if (!status) return "Criar conceito";
+  if (status.includes("idle_technical_pass")) return "Aprovar idle";
+  if (status.includes("approved")) return "Criar proximo estado";
+  if (status.includes("blocked")) return "Aguardar idle";
+  if (status.includes("pending")) return "Revisar";
+  return "Continuar producao";
+}
+
+function getLocalDashboard() {
+  const characters = db.prepare("SELECT * FROM characters ORDER BY family, first_stage, id").all().map(hydrateCharacter);
+  const states = db.prepare("SELECT * FROM states ORDER BY character_id, state").all().map(hydrateState);
+  const assets = db.prepare("SELECT * FROM assets ORDER BY updated_at DESC, id DESC").all().map(hydrateAsset);
+  const references = db.prepare("SELECT * FROM references_gallery ORDER BY priority DESC, active DESC, title").all().map(hydrateReference);
+  const jobs = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 80").all().map(hydrateJob);
+  const messages = db.prepare("SELECT * FROM messages ORDER BY id ASC").all();
+
+  return {
+    api: {
+      imageGenerationEnabled: Boolean(process.env.OPENAI_API_KEY),
+      imageModel: process.env.OPENAI_IMAGE_MODEL || "gpt-image-2",
+      backend: "sqlite",
+      supabaseStatus: supabaseStatus(),
+      database: relPath(DB_PATH),
+    },
+    characters,
+    states,
+    assets,
+    references,
+    jobs,
+    messages,
+  };
+}
+
+function hydrateCharacter(row) {
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    family: row.family,
+    role: row.role,
+    tier: row.tier,
+    firstStage: row.first_stage,
+    facing: row.facing,
+    masterFrame: row.master_frame,
+    runtimeFrame: row.runtime_frame,
+    palette: JSON.parse(row.palette_json || "{}"),
+    silhouette: row.silhouette,
+    outfit: row.outfit,
+    weapon: row.weapon,
+    approvalStatus: row.approval_status,
+    version: row.version,
+    nextAction: row.next_action,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateState(row) {
+  return {
+    characterId: row.character_id,
+    state: row.state,
+    status: row.status,
+    path: row.path,
+    storageBucket: row.storage_bucket,
+    storagePath: row.storage_path,
+    publicUrl: row.public_url,
+    version: row.version,
+    frames: row.frames,
+    fps: row.fps,
+    validationReport: row.validation_report,
+    contactSheet: row.contact_sheet,
+    animatedPreview: row.animated_preview,
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateAsset(row) {
+  return {
+    id: row.id,
+    characterId: row.character_id,
+    state: row.state,
+    path: row.path,
+    storageBucket: row.storage_bucket,
+    storagePath: row.storage_path,
+    publicUrl: row.public_url,
+    url: row.public_url || null,
+    kind: row.kind,
+    status: row.status,
+    frameCount: row.frame_count,
+    fps: row.fps,
+    validationReport: row.validation_report,
+    contactSheet: row.contact_sheet,
+    animatedPreview: row.animated_preview,
+    exportPath: row.export_path,
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateReference(row) {
+  return {
+    id: row.id,
+    characterId: row.character_id,
+    title: row.title,
+    path: row.path,
+    storageBucket: row.storage_bucket,
+    storagePath: row.storage_path,
+    publicUrl: row.public_url,
+    url: row.public_url || null,
+    kind: row.kind,
+    priority: row.priority,
+    classification: JSON.parse(row.classification_json || "[]"),
+    notes: row.notes,
+    active: Boolean(row.active),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateJob(row) {
+  return {
+    id: row.id,
+    characterId: row.character_id,
+    state: row.state,
+    kind: row.kind,
+    status: row.status,
+    instruction: row.instruction,
+    prompt: row.prompt,
+    sourceAssetPath: row.source_asset_path,
+    outputPath: row.output_path,
+    rawOutputPath: row.raw_output_path,
+    validationReport: row.validation_report,
+    error: row.error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toCharacterRow(character) {
+  return {
+    id: character.id,
+    display_name: character.displayName || character.display_name || character.id,
+    family: character.family || "",
+    role: character.role || "",
+    tier: character.tier || "",
+    first_stage: Number(character.firstStage || character.first_stage || 1),
+    facing: character.facing || "right",
+    master_frame: character.masterFrame || character.master_frame || "256x256",
+    runtime_frame: character.runtimeFrame || character.runtime_frame || "128x128",
+    palette_json: JSON.stringify(character.palette || character.palette_json || {}),
+    silhouette: character.silhouette || "",
+    outfit: character.outfit || "",
+    weapon: character.weapon || "",
+    approval_status: character.approvalStatus || character.approval_status || "planned",
+    version: Number(character.version || 1),
+    next_action: character.nextAction || character.next_action || nextActionForStatus(character.approvalStatus || character.approval_status || "planned"),
+    updated_at: now(),
+  };
+}
+
+function toStateRow(characterId, stateName, state = {}) {
+  return {
+    character_id: characterId,
+    state: stateName,
+    status: state.status || "planned",
+    path: state.path || null,
+    storage_bucket: state.storageBucket || state.storage_bucket || null,
+    storage_path: state.storagePath || state.storage_path || null,
+    public_url: state.publicUrl || state.public_url || null,
+    version: Number(state.version || 1),
+    frames: state.frames || null,
+    fps: state.fps || null,
+    validation_report: state.validationReport || state.validation_report || null,
+    contact_sheet: state.contactSheet || state.contact_sheet || null,
+    animated_preview: state.animatedPreview || state.animated_preview || null,
+    notes: state.notes || "",
+    updated_at: now(),
+  };
+}
+
+function toAssetRow(asset) {
+  return {
+    character_id: asset.characterId || asset.character_id,
+    state: asset.state,
+    path: asset.path || null,
+    storage_bucket: asset.storageBucket || asset.storage_bucket || null,
+    storage_path: asset.storagePath || asset.storage_path || null,
+    public_url: asset.publicUrl || asset.public_url || null,
+    kind: asset.kind || "source",
+    status: asset.status || "draft",
+    frame_count: asset.frameCount || asset.frame_count || null,
+    fps: asset.fps || null,
+    validation_report: asset.validationReport || asset.validation_report || null,
+    contact_sheet: asset.contactSheet || asset.contact_sheet || null,
+    animated_preview: asset.animatedPreview || asset.animated_preview || null,
+    export_path: asset.exportPath || asset.export_path || null,
+    notes: asset.notes || "",
+    updated_at: now(),
+  };
+}
+
+function toReferenceRow(reference) {
+  return {
+    character_id: reference.characterId || reference.character_id || null,
+    title: reference.title,
+    path: reference.path || null,
+    storage_bucket: reference.storageBucket || reference.storage_bucket || null,
+    storage_path: reference.storagePath || reference.storage_path || null,
+    public_url: reference.publicUrl || reference.public_url || null,
+    kind: reference.kind || "style reference",
+    priority: reference.priority || "auxiliary",
+    classification_json: JSON.stringify(reference.classification || []),
+    notes: reference.notes || "",
+    active: reference.active !== false,
+    updated_at: now(),
+  };
+}
+
+function assertSupabase(result) {
+  if (result.error) {
+    const error = new Error(result.error.message || "Supabase request failed.");
+    error.statusCode = 500;
+    throw error;
+  }
+  return result.data;
+}
+
+async function signedStorageUrl(bucket, storagePath) {
+  if (!storagePath || !supabase) return null;
+  if (SUPABASE_STORAGE_PUBLIC) {
+    return supabase.storage.from(bucket).getPublicUrl(storagePath).data.publicUrl;
+  }
+  const result = await supabase.storage.from(bucket).createSignedUrl(storagePath, 60 * 60);
+  if (result.error) return null;
+  return result.data?.signedUrl || null;
+}
+
+async function enrichAssetUrls(asset) {
+  const bucket = asset.storageBucket || SUPABASE_BUCKET;
+  const url = asset.publicUrl || await signedStorageUrl(bucket, asset.storagePath);
+  const contactSheetUrl = await signedStorageUrl(bucket, asset.contactSheet);
+  const animatedPreviewUrl = await signedStorageUrl(bucket, asset.animatedPreview);
+  const validationReportUrl = await signedStorageUrl(bucket, asset.validationReport);
+  const exportUrl = await signedStorageUrl(bucket, asset.exportPath);
+  return {
+    ...asset,
+    url,
+    contactSheetUrl,
+    animatedPreviewUrl,
+    validationReportUrl,
+    exportUrl,
+  };
+}
+
+async function enrichStateUrls(state) {
+  const bucket = state.storageBucket || SUPABASE_BUCKET;
+  return {
+    ...state,
+    url: state.publicUrl || await signedStorageUrl(bucket, state.storagePath),
+    contactSheetUrl: await signedStorageUrl(bucket, state.contactSheet),
+    animatedPreviewUrl: await signedStorageUrl(bucket, state.animatedPreview),
+    validationReportUrl: await signedStorageUrl(bucket, state.validationReport),
+  };
+}
+
+async function enrichReferenceUrls(reference) {
+  const bucket = reference.storageBucket || SUPABASE_BUCKET;
+  return {
+    ...reference,
+    url: reference.publicUrl || await signedStorageUrl(bucket, reference.storagePath),
+  };
+}
+
+function storagePathForLocal(localPath, prefix) {
+  const clean = relPath(safeResolve(localPath)).replaceAll("\\", "/");
+  return `${prefix}/${clean}`.replaceAll("//", "/");
+}
+
+async function uploadLocalFile(localPath, storagePath) {
+  if (!localPath) return null;
+  const full = safeResolve(localPath);
+  if (!existsSync(full) || !statSync(full).isFile()) return null;
+  const content = readFileSync(full);
+  const result = await supabase.storage.from(SUPABASE_BUCKET).upload(storagePath, content, {
+    contentType: mimeType(full).split(";")[0],
+    upsert: true,
+  });
+  assertSupabase(result);
+  return {
+    storageBucket: SUPABASE_BUCKET,
+    storagePath,
+    publicUrl: SUPABASE_STORAGE_PUBLIC
+      ? supabase.storage.from(SUPABASE_BUCKET).getPublicUrl(storagePath).data.publicUrl
+      : null,
+  };
+}
+
+async function downloadStorageFile(bucket, storagePath, localPath) {
+  const result = await supabase.storage.from(bucket || SUPABASE_BUCKET).download(storagePath);
+  assertSupabase(result);
+  const arrayBuffer = await result.data.arrayBuffer();
+  const full = safeResolve(localPath);
+  mkdirSync(resolve(full, ".."), { recursive: true });
+  writeFileSync(full, Buffer.from(arrayBuffer));
+  return relPath(full);
+}
+
+async function localPathForRemoteAsset(asset) {
+  if (asset.path && existsSync(safeResolve(asset.path))) return asset.path;
+  if (!asset.storagePath) return null;
+  return downloadStorageFile(
+    asset.storageBucket || SUPABASE_BUCKET,
+    asset.storagePath,
+    `.cache/supabase/${asset.storagePath}`,
+  );
+}
+
+async function upsertCharacterSupabase(character) {
+  const row = toCharacterRow(character);
+  const data = assertSupabase(await supabase.from("characters").upsert(row, { onConflict: "id" }).select().single());
+  return hydrateCharacter(data);
+}
+
+async function upsertStateSupabase(characterId, stateName, state = {}) {
+  const data = assertSupabase(
+    await supabase.from("states").upsert(toStateRow(characterId, stateName, state), { onConflict: "character_id,state" }).select().single(),
+  );
+  return hydrateState(data);
+}
+
+async function ensureInitialStatesSupabase(characterId) {
+  for (const stateName of ["concept", "idle", "run", "attack", "hit", "death"]) {
+    const result = await supabase
+      .from("states")
+      .select("character_id,state")
+      .eq("character_id", characterId)
+      .eq("state", stateName)
+      .maybeSingle();
+    assertSupabase(result);
+    if (!result.data) {
+      await upsertStateSupabase(characterId, stateName, { status: initialStateStatus(stateName), version: 1 });
+    }
+  }
+}
+
+async function upsertAssetSupabase(asset) {
+  let existing = null;
+  if (asset.storagePath) {
+    existing = assertSupabase(await supabase.from("assets").select("id").eq("storage_path", asset.storagePath).maybeSingle());
+  }
+  if (!existing && asset.path) {
+    existing = assertSupabase(await supabase.from("assets").select("id").eq("path", asset.path).maybeSingle());
+  }
+  const row = toAssetRow(asset);
+  if (existing) {
+    const data = assertSupabase(await supabase.from("assets").update(row).eq("id", existing.id).select().single());
+    return hydrateAsset(data).id;
+  }
+  const data = assertSupabase(await supabase.from("assets").insert(row).select().single());
+  return hydrateAsset(data).id;
+}
+
+async function addReferenceSupabase(reference) {
+  let existing = null;
+  if (reference.storagePath) {
+    existing = assertSupabase(await supabase.from("references_gallery").select("id").eq("storage_path", reference.storagePath).maybeSingle());
+  }
+  if (!existing && reference.path) {
+    existing = assertSupabase(await supabase.from("references_gallery").select("id").eq("path", reference.path).maybeSingle());
+  }
+  if (!existing && !reference.path) {
+    let query = supabase.from("references_gallery").select("id").is("path", null).eq("title", reference.title);
+    query = reference.characterId ? query.eq("character_id", reference.characterId) : query.is("character_id", null);
+    existing = assertSupabase(await query.maybeSingle());
+  }
+  const row = toReferenceRow(reference);
+  if (existing) {
+    const data = assertSupabase(await supabase.from("references_gallery").update(row).eq("id", existing.id).select().single());
+    return hydrateReference(data).id;
+  }
+  const data = assertSupabase(await supabase.from("references_gallery").insert(row).select().single());
+  return hydrateReference(data).id;
+}
+
+async function seedSupabaseFromLocalIfEmpty() {
+  const countResult = await supabase.from("characters").select("id", { count: "exact", head: true });
+  assertSupabase(countResult);
+  if ((countResult.count || 0) > 0) return { migrated: false };
+  return syncLocalToSupabase();
+}
+
+async function syncLocalToSupabase() {
+  const local = getLocalDashboard();
+  const migrated = {
+    characters: 0,
+    states: 0,
+    assets: 0,
+    references: 0,
+  };
+
+  for (const character of local.characters) {
+    await upsertCharacterSupabase(character);
+    migrated.characters += 1;
+  }
+
+  for (const state of local.states) {
+    let storage = null;
+    if (state.path && existsSync(safeResolve(state.path))) {
+      storage = await uploadLocalFile(state.path, storagePathForLocal(state.path, "assets"));
+    }
+    await upsertStateSupabase(state.characterId, state.state, {
+      ...state,
+      storageBucket: storage?.storageBucket || state.storageBucket,
+      storagePath: storage?.storagePath || state.storagePath,
+      publicUrl: storage?.publicUrl || state.publicUrl,
+    });
+    migrated.states += 1;
+  }
+
+  for (const asset of local.assets) {
+    const storage = asset.path && existsSync(safeResolve(asset.path))
+      ? await uploadLocalFile(asset.path, storagePathForLocal(asset.path, "assets"))
+      : null;
+    const contact = asset.contactSheet && existsSync(safeResolve(asset.contactSheet))
+      ? await uploadLocalFile(asset.contactSheet, storagePathForLocal(asset.contactSheet, "previews"))
+      : null;
+    const animated = asset.animatedPreview && existsSync(safeResolve(asset.animatedPreview))
+      ? await uploadLocalFile(asset.animatedPreview, storagePathForLocal(asset.animatedPreview, "previews"))
+      : null;
+    const report = asset.validationReport && existsSync(safeResolve(asset.validationReport))
+      ? await uploadLocalFile(asset.validationReport, storagePathForLocal(asset.validationReport, "reports"))
+      : null;
+    const exported = asset.exportPath && existsSync(safeResolve(asset.exportPath))
+      ? await uploadLocalFile(asset.exportPath, storagePathForLocal(asset.exportPath, "exports"))
+      : null;
+
+    await upsertAssetSupabase({
+      ...asset,
+      storageBucket: storage?.storageBucket || asset.storageBucket,
+      storagePath: storage?.storagePath || asset.storagePath,
+      publicUrl: storage?.publicUrl || asset.publicUrl,
+      contactSheet: contact?.storagePath || asset.contactSheet,
+      animatedPreview: animated?.storagePath || asset.animatedPreview,
+      validationReport: report?.storagePath || asset.validationReport,
+      exportPath: exported?.storagePath || asset.exportPath,
+    });
+    migrated.assets += 1;
+  }
+
+  for (const reference of local.references) {
+    const storage = reference.path && existsSync(safeResolve(reference.path))
+      ? await uploadLocalFile(reference.path, storagePathForLocal(reference.path, "references"))
+      : null;
+    await addReferenceSupabase({
+      ...reference,
+      storageBucket: storage?.storageBucket || reference.storageBucket,
+      storagePath: storage?.storagePath || reference.storagePath,
+      publicUrl: storage?.publicUrl || reference.publicUrl,
+    });
+    migrated.references += 1;
+  }
+  return { migrated: true, ...migrated };
+}
+
+async function getSupabaseDashboard() {
+  await seedSupabaseFromLocalIfEmpty();
+  const characters = assertSupabase(await supabase.from("characters").select("*").order("family").order("first_stage").order("id")).map(hydrateCharacter);
+  const stateRows = assertSupabase(await supabase.from("states").select("*").order("character_id").order("state")).map(hydrateState);
+  const assetRows = assertSupabase(await supabase.from("assets").select("*").order("updated_at", { ascending: false }).order("id", { ascending: false })).map(hydrateAsset);
+  const referenceRows = assertSupabase(await supabase.from("references_gallery").select("*").order("priority", { ascending: false }).order("active", { ascending: false }).order("title")).map(hydrateReference);
+  const jobs = assertSupabase(await supabase.from("jobs").select("*").order("id", { ascending: false }).limit(80)).map(hydrateJob);
+  const messages = assertSupabase(await supabase.from("messages").select("*").order("id"));
+
+  const assets = await Promise.all(assetRows.map(enrichAssetUrls));
+  const states = await Promise.all(stateRows.map(enrichStateUrls));
+  const references = await Promise.all(referenceRows.map(enrichReferenceUrls));
+
+  return {
+    api: {
+      imageGenerationEnabled: Boolean(process.env.OPENAI_API_KEY),
+      imageModel: process.env.OPENAI_IMAGE_MODEL || "gpt-image-2",
+      backend: "supabase",
+      supabaseStatus: supabaseStatus(),
+      supabaseUrl: SUPABASE_URL,
+      storageBucket: SUPABASE_BUCKET,
+      storagePublic: SUPABASE_STORAGE_PUBLIC,
+      database: "supabase",
+    },
+    characters,
+    states,
+    assets,
+    references,
+    jobs,
+    messages,
+  };
+}
+
+async function getDashboard() {
+  if (isSupabaseEnabled()) {
+    try {
+      const dashboard = await getSupabaseDashboard();
+      supabaseFailure = null;
+      return dashboard;
+    } catch (error) {
+      supabaseFailure = classifySupabaseError(error);
+      const local = getLocalDashboard();
+      return {
+        ...local,
+        api: {
+          ...local.api,
+          backend: "sqlite",
+          supabaseStatus: supabaseFailure.status,
+          supabaseError: supabaseFailure.message,
+          supabaseUrl: SUPABASE_URL,
+          storageBucket: SUPABASE_BUCKET,
+          storagePublic: SUPABASE_STORAGE_PUBLIC,
+        },
+      };
+    }
+  }
+  return getLocalDashboard();
+}
+
+function parseBody(req) {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > 20 * 1024 * 1024) {
+        rejectBody(Object.assign(new Error("Request body too large."), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (!chunks.length) return resolveBody({});
+      try {
+        resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        rejectBody(Object.assign(new Error("Invalid JSON body."), { statusCode: 400 }));
+      }
+    });
+    req.on("error", rejectBody);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendText(res, statusCode, text) {
+  res.writeHead(statusCode, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end(text);
+}
+
+function sendCsv(res, filename, text) {
+  const body = `\uFEFF${text}`;
+  res.writeHead(200, {
+    "Content-Type": "text/csv; charset=utf-8",
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function mimeType(filePath) {
+  const ext = extname(filePath).toLowerCase();
+  if (ext === ".html") return "text/html; charset=utf-8";
+  if (ext === ".css") return "text/css; charset=utf-8";
+  if (ext === ".js") return "text/javascript; charset=utf-8";
+  if (ext === ".json") return "application/json; charset=utf-8";
+  if (ext === ".png") return "image/png";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  return "application/octet-stream";
+}
+
+function serveFile(res, filePath) {
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+    sendText(res, 404, "Not found");
+    return;
+  }
+  const content = readFileSync(filePath);
+  res.writeHead(200, {
+    "Content-Type": mimeType(filePath),
+    "Content-Length": content.length,
+    "Cache-Control": "no-store",
+  });
+  res.end(content);
+}
+
+function generateIdFromName(name) {
+  return String(name || "")
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+function createCharacter(body) {
+  const id = body.id || generateIdFromName(body.displayName);
+  if (!id) throw Object.assign(new Error("Missing character id."), { statusCode: 400 });
+  const character = {
+    id,
+    displayName: body.displayName || id,
+    family: body.family || "",
+    role: body.role || "melee",
+    tier: body.tier || "common",
+    firstStage: Number(body.firstStage || 1),
+    facing: body.facing || "right",
+    masterFrame: body.masterFrame || "256x256",
+    runtimeFrame: body.runtimeFrame || "128x128",
+    palette: body.palette || {},
+    silhouette: body.silhouette || "",
+    outfit: body.outfit || "",
+    weapon: body.weapon || "",
+    approvalStatus: "planned",
+    version: 1,
+    nextAction: "Criar conceito",
+  };
+  upsertCharacter(character);
+  for (const state of ["concept", "idle", "run", "attack", "hit", "death"]) {
+    upsertState(id, state, {
+      status: state === "concept" ? "planned" : "blocked_until_concept",
+      version: 1,
+    });
+  }
+  persistCatalogFromDb();
+  return hydrateCharacter(db.prepare("SELECT * FROM characters WHERE id = ?").get(id));
+}
+
+function initialStateStatus(state) {
+  return state === "concept" ? "planned" : "blocked_until_concept";
+}
+
+function ensureInitialStates(characterId) {
+  const stamp = now();
+  for (const stateName of ["concept", "idle", "run", "attack", "hit", "death"]) {
+    db.prepare(`
+      INSERT OR IGNORE INTO states (character_id, state, status, version, created_at, updated_at)
+      VALUES (?, ?, ?, 1, ?, ?)
+    `).run(characterId, stateName, initialStateStatus(stateName), stamp, stamp);
+  }
+}
+
+function csvEscape(value) {
+  const text = String(value ?? "");
+  if (/[",\r\n;]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+  return text;
+}
+
+function characterTemplateCsv() {
+  const headers = ["Nome", "familia", "funcao", "tier", "estagio", "silhueta", "roupa", "arma"];
+  const example = [
+    "Goblin Assassino",
+    "goblins",
+    "melee",
+    "common",
+    "1",
+    "goblin pequeno e agil, corpo magro, orelhas grandes, postura inclinada",
+    "capuz de couro marrom, roupas simples rasgadas, bolsas pequenas e faixas",
+    "adaga curta na mao direita",
+  ];
+  return `${headers.join(",")}\r\n${example.map(csvEscape).join(",")}\r\n`;
+}
+
+function detectCsvDelimiter(headerLine) {
+  const commaCount = (headerLine.match(/,/g) || []).length;
+  const semicolonCount = (headerLine.match(/;/g) || []).length;
+  return semicolonCount > commaCount ? ";" : ",";
+}
+
+function parseCsv(text) {
+  const cleanText = String(text || "").replace(/^\uFEFF/, "");
+  const firstLine = cleanText.split(/\r?\n/, 1)[0] || "";
+  const delimiter = detectCsvDelimiter(firstLine);
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+
+  for (let index = 0; index < cleanText.length; index += 1) {
+    const char = cleanText[index];
+    const next = cleanText[index + 1];
+
+    if (char === '"') {
+      if (quoted && next === '"') {
+        field += '"';
+        index += 1;
+      } else {
+        quoted = !quoted;
+      }
+      continue;
+    }
+
+    if (!quoted && char === delimiter) {
+      row.push(field);
+      field = "";
+      continue;
+    }
+
+    if (!quoted && (char === "\n" || char === "\r")) {
+      if (char === "\r" && next === "\n") index += 1;
+      row.push(field);
+      if (row.some((value) => value.trim() !== "")) rows.push(row);
+      row = [];
+      field = "";
+      continue;
+    }
+
+    field += char;
+  }
+
+  row.push(field);
+  if (row.some((value) => value.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+function normalizeHeader(value) {
+  return String(value || "")
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function importCharactersFromCsv(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de personagem."), { statusCode: 400 });
+  }
+
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["nome", "familia", "funcao", "tier", "estagio", "silhueta", "roupa", "arma"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(header));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const getValue = (row, header) => String(row[headerMap.get(header)] ?? "").trim();
+  const imported = [];
+  const skipped = [];
+  const stamp = now();
+
+  db.exec("BEGIN");
+  try {
+    for (let index = 1; index < rows.length; index += 1) {
+      const row = rows[index];
+      const displayName = getValue(row, "nome");
+      if (!displayName) {
+        skipped.push({ row: index + 1, reason: "Nome vazio" });
+        continue;
+      }
+
+      const id = generateIdFromName(displayName);
+      if (!id) {
+        skipped.push({ row: index + 1, reason: "Nome sem caracteres validos para ID" });
+        continue;
+      }
+
+      const existing = db.prepare("SELECT * FROM characters WHERE id = ?").get(id);
+      const firstStage = Number.parseInt(getValue(row, "estagio"), 10) || 1;
+      const character = {
+        id,
+        displayName,
+        family: getValue(row, "familia"),
+        role: getValue(row, "funcao") || "melee",
+        tier: getValue(row, "tier") || "common",
+        firstStage,
+        facing: existing?.facing || "right",
+        masterFrame: existing?.master_frame || "256x256",
+        runtimeFrame: existing?.runtime_frame || "128x128",
+        palette: existing ? JSON.parse(existing.palette_json || "{}") : {},
+        silhouette: getValue(row, "silhueta"),
+        outfit: getValue(row, "roupa"),
+        weapon: getValue(row, "arma"),
+        approvalStatus: existing?.approval_status || "planned",
+        version: existing?.version || 1,
+        nextAction: existing?.next_action || "Criar conceito",
+      };
+
+      upsertCharacter(character);
+      ensureInitialStates(id);
+      imported.push({ row: index + 1, id, displayName, action: existing ? "updated" : "created" });
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  persistCatalogFromDb();
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+    importedAt: stamp,
+  };
+}
+
+function sendCharacterToReferences(characterId) {
+  const characterRow = db.prepare("SELECT * FROM characters WHERE id = ?").get(characterId);
+  if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(characterRow);
+  const acceptedStatuses = new Set(["approved", "technical_pass_pending_visual_approval"]);
+  const assets = db.prepare("SELECT * FROM assets WHERE character_id = ? ORDER BY state, id").all(characterId)
+    .map(hydrateAsset)
+    .filter((asset) => acceptedStatuses.has(asset.status) && asset.path && existsSync(safeResolve(asset.path)));
+
+  if (!assets.length) {
+    throw Object.assign(
+      new Error("Nenhum asset aprovado ou tecnicamente valido encontrado para enviar como referencia."),
+      { statusCode: 400 },
+    );
+  }
+
+  const rows = [];
+  for (const asset of assets) {
+    const existed = db.prepare("SELECT id FROM references_gallery WHERE path = ?").get(asset.path);
+    const classification = [
+      "style reference",
+      "palette reference",
+      "proportion reference",
+      "framing reference",
+    ];
+    if ((asset.frameCount || 0) > 1) classification.push("animation reference");
+
+    const referenceId = addReference({
+      characterId: null,
+      title: `${character.displayName} - ${asset.state}`,
+      path: asset.path,
+      kind: "style reference",
+      priority: "auxiliary",
+      classification,
+      notes: `Referencia global criada a partir do personagem ${character.displayName} (${character.id}), estado ${asset.state}, asset #${asset.id}, status ${asset.status}. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens.`,
+      active: true,
+    });
+    rows.push({
+      id: referenceId,
+      path: asset.path,
+      state: asset.state,
+      action: existed ? "updated" : "created",
+    });
+  }
+
+  persistCatalogFromDb();
+  return {
+    characterId: character.id,
+    displayName: character.displayName,
+    exported: rows.length,
+    created: rows.filter((row) => row.action === "created").length,
+    updated: rows.filter((row) => row.action === "updated").length,
+    references: rows,
+  };
+}
+
+function updateCharacter(id, body) {
+  const existing = db.prepare("SELECT * FROM characters WHERE id = ?").get(id);
+  if (!existing) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const updated = {
+    ...hydrateCharacter(existing),
+    ...body,
+    id,
+  };
+  upsertCharacter(updated);
+  persistCatalogFromDb();
+  return hydrateCharacter(db.prepare("SELECT * FROM characters WHERE id = ?").get(id));
+}
+
+function deleteCharacter(id) {
+  const existing = db.prepare("SELECT * FROM characters WHERE id = ?").get(id);
+  if (!existing) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(existing);
+  const deletedAssets = db.prepare("SELECT COUNT(*) AS count FROM assets WHERE character_id = ?").get(id).count;
+  const deletedStates = db.prepare("SELECT COUNT(*) AS count FROM states WHERE character_id = ?").get(id).count;
+  const deletedJobs = db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE character_id = ?").get(id).count;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE references_gallery SET character_id = NULL, updated_at = ? WHERE character_id = ?")
+      .run(now(), id);
+    db.prepare("DELETE FROM characters WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  persistCatalogFromDb();
+  return {
+    id,
+    displayName: character.displayName,
+    deletedStates,
+    deletedAssets,
+    deletedJobs,
+    referencesPreserved: true,
+  };
+}
+
+function updateReference(id, body) {
+  const existing = db.prepare("SELECT * FROM references_gallery WHERE id = ?").get(id);
+  if (!existing) throw Object.assign(new Error("Reference not found."), { statusCode: 404 });
+  const reference = hydrateReference(existing);
+  db.prepare(`
+    UPDATE references_gallery
+    SET title=?, kind=?, priority=?, classification_json=?, notes=?, active=?, updated_at=?
+    WHERE id=?
+  `).run(
+    body.title ?? reference.title,
+    body.kind ?? reference.kind,
+    body.priority ?? reference.priority,
+    JSON.stringify(body.classification ?? reference.classification),
+    body.notes ?? reference.notes,
+    typeof body.active === "boolean" ? (body.active ? 1 : 0) : (reference.active ? 1 : 0),
+    now(),
+    id,
+  );
+  return hydrateReference(db.prepare("SELECT * FROM references_gallery WHERE id = ?").get(id));
+}
+
+function createReference(body) {
+  let path = body.path || null;
+  if (path) {
+    const full = safeResolve(path);
+    if (!existsSync(full)) throw Object.assign(new Error("Reference path does not exist."), { statusCode: 400 });
+    path = relPath(full);
+  }
+  const id = addReference({
+    characterId: body.characterId || null,
+    title: body.title || (path ? path.split("/").at(-1) : "Reference"),
+    path,
+    kind: body.kind || "style reference",
+    priority: body.priority || "auxiliary",
+    classification: body.classification || [body.kind || "style reference"],
+    notes: body.notes || "",
+    active: body.active !== false,
+  });
+  return hydrateReference(db.prepare("SELECT * FROM references_gallery WHERE id = ?").get(id));
+}
+
+async function createCharacterSupabase(body) {
+  const id = body.id || generateIdFromName(body.displayName);
+  if (!id) throw Object.assign(new Error("Missing character id."), { statusCode: 400 });
+  const character = await upsertCharacterSupabase({
+    id,
+    displayName: body.displayName || id,
+    family: body.family || "",
+    role: body.role || "melee",
+    tier: body.tier || "common",
+    firstStage: Number(body.firstStage || 1),
+    facing: body.facing || "right",
+    masterFrame: body.masterFrame || "256x256",
+    runtimeFrame: body.runtimeFrame || "128x128",
+    palette: body.palette || {},
+    silhouette: body.silhouette || "",
+    outfit: body.outfit || "",
+    weapon: body.weapon || "",
+    approvalStatus: "planned",
+    version: 1,
+    nextAction: "Criar conceito",
+  });
+  await ensureInitialStatesSupabase(id);
+  await persistCatalogFromSupabase();
+  return character;
+}
+
+async function updateCharacterSupabase(id, body) {
+  const existing = assertSupabase(await supabase.from("characters").select("*").eq("id", id).maybeSingle());
+  if (!existing) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const updated = await upsertCharacterSupabase({
+    ...hydrateCharacter(existing),
+    ...body,
+    id,
+  });
+  await persistCatalogFromSupabase();
+  return updated;
+}
+
+async function deleteCharacterSupabase(id) {
+  const existing = assertSupabase(await supabase.from("characters").select("*").eq("id", id).maybeSingle());
+  if (!existing) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(existing);
+
+  const statesCount = await supabase.from("states").select("character_id", { count: "exact", head: true }).eq("character_id", id);
+  assertSupabase(statesCount);
+  const assetsCount = await supabase.from("assets").select("id", { count: "exact", head: true }).eq("character_id", id);
+  assertSupabase(assetsCount);
+  const jobsCount = await supabase.from("jobs").select("id", { count: "exact", head: true }).eq("character_id", id);
+  assertSupabase(jobsCount);
+
+  assertSupabase(await supabase.from("references_gallery").update({
+    character_id: null,
+    updated_at: now(),
+  }).eq("character_id", id));
+  assertSupabase(await supabase.from("characters").delete().eq("id", id));
+
+  await persistCatalogFromSupabase();
+  return {
+    id,
+    displayName: character.displayName,
+    deletedStates: statesCount.count || 0,
+    deletedAssets: assetsCount.count || 0,
+    deletedJobs: jobsCount.count || 0,
+    referencesPreserved: true,
+  };
+}
+
+async function importCharactersFromCsvSupabase(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de personagem."), { statusCode: 400 });
+  }
+
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["nome", "familia", "funcao", "tier", "estagio", "silhueta", "roupa", "arma"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(header));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const getValue = (row, header) => String(row[headerMap.get(header)] ?? "").trim();
+  const imported = [];
+  const skipped = [];
+
+  for (let index = 1; index < rows.length; index += 1) {
+    const row = rows[index];
+    const displayName = getValue(row, "nome");
+    if (!displayName) {
+      skipped.push({ row: index + 1, reason: "Nome vazio" });
+      continue;
+    }
+
+    const id = generateIdFromName(displayName);
+    if (!id) {
+      skipped.push({ row: index + 1, reason: "Nome sem caracteres validos para ID" });
+      continue;
+    }
+
+    const existing = assertSupabase(await supabase.from("characters").select("*").eq("id", id).maybeSingle());
+    await upsertCharacterSupabase({
+      id,
+      displayName,
+      family: getValue(row, "familia"),
+      role: getValue(row, "funcao") || "melee",
+      tier: getValue(row, "tier") || "common",
+      firstStage: Number.parseInt(getValue(row, "estagio"), 10) || 1,
+      facing: existing?.facing || "right",
+      masterFrame: existing?.master_frame || "256x256",
+      runtimeFrame: existing?.runtime_frame || "128x128",
+      palette: existing ? JSON.parse(existing.palette_json || "{}") : {},
+      silhouette: getValue(row, "silhueta"),
+      outfit: getValue(row, "roupa"),
+      weapon: getValue(row, "arma"),
+      approvalStatus: existing?.approval_status || "planned",
+      version: existing?.version || 1,
+      nextAction: existing?.next_action || "Criar conceito",
+    });
+    await ensureInitialStatesSupabase(id);
+    imported.push({ row: index + 1, id, displayName, action: existing ? "updated" : "created" });
+  }
+
+  await persistCatalogFromSupabase();
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+    importedAt: now(),
+  };
+}
+
+async function createReferenceSupabase(body) {
+  let path = body.path || null;
+  let storage = null;
+  if (path) {
+    const full = safeResolve(path);
+    if (!existsSync(full)) throw Object.assign(new Error("Reference path does not exist."), { statusCode: 400 });
+    path = relPath(full);
+    storage = await uploadLocalFile(path, storagePathForLocal(path, "references"));
+  }
+  const id = await addReferenceSupabase({
+    characterId: body.characterId || null,
+    title: body.title || (path ? path.split("/").at(-1) : "Reference"),
+    path,
+    storageBucket: storage?.storageBucket || null,
+    storagePath: storage?.storagePath || null,
+    publicUrl: storage?.publicUrl || null,
+    kind: body.kind || "style reference",
+    priority: body.priority || "auxiliary",
+    classification: body.classification || [body.kind || "style reference"],
+    notes: body.notes || "",
+    active: body.active !== false,
+  });
+  await persistCatalogFromSupabase();
+  return hydrateReference(assertSupabase(await supabase.from("references_gallery").select("*").eq("id", id).single()));
+}
+
+async function updateReferenceSupabase(id, body) {
+  const existing = assertSupabase(await supabase.from("references_gallery").select("*").eq("id", id).maybeSingle());
+  if (!existing) throw Object.assign(new Error("Reference not found."), { statusCode: 404 });
+  const reference = hydrateReference(existing);
+  const updated = {
+    title: body.title ?? reference.title,
+    kind: body.kind ?? reference.kind,
+    priority: body.priority ?? reference.priority,
+    classification_json: JSON.stringify(body.classification ?? reference.classification),
+    notes: body.notes ?? reference.notes,
+    active: typeof body.active === "boolean" ? body.active : reference.active,
+    updated_at: now(),
+  };
+  const data = assertSupabase(await supabase.from("references_gallery").update(updated).eq("id", id).select().single());
+  await persistCatalogFromSupabase();
+  return hydrateReference(data);
+}
+
+async function sendCharacterToReferencesSupabase(characterId) {
+  const characterRow = assertSupabase(await supabase.from("characters").select("*").eq("id", characterId).maybeSingle());
+  if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(characterRow);
+  const acceptedStatuses = ["approved", "technical_pass_pending_visual_approval"];
+  const assets = assertSupabase(
+    await supabase.from("assets").select("*").eq("character_id", characterId).in("status", acceptedStatuses).order("state").order("id"),
+  ).map(hydrateAsset).filter((asset) => asset.storagePath || (asset.path && existsSync(safeResolve(asset.path))));
+
+  if (!assets.length) {
+    throw Object.assign(
+      new Error("Nenhum asset aprovado ou tecnicamente valido encontrado para enviar como referencia."),
+      { statusCode: 400 },
+    );
+  }
+
+  const references = [];
+  for (const asset of assets) {
+    let storagePath = asset.storagePath;
+    let storageBucket = asset.storageBucket || SUPABASE_BUCKET;
+    let publicUrl = asset.publicUrl || null;
+    if (!storagePath && asset.path && existsSync(safeResolve(asset.path))) {
+      const uploaded = await uploadLocalFile(asset.path, storagePathForLocal(asset.path, "references"));
+      storagePath = uploaded.storagePath;
+      storageBucket = uploaded.storageBucket;
+      publicUrl = uploaded.publicUrl;
+    }
+    const classification = ["style reference", "palette reference", "proportion reference", "framing reference"];
+    if ((asset.frameCount || 0) > 1) classification.push("animation reference");
+    const existed = storagePath
+      ? assertSupabase(await supabase.from("references_gallery").select("id").eq("storage_path", storagePath).maybeSingle())
+      : null;
+    const id = await addReferenceSupabase({
+      characterId: null,
+      title: `${character.displayName} - ${asset.state}`,
+      path: asset.path || null,
+      storageBucket,
+      storagePath,
+      publicUrl,
+      kind: "style reference",
+      priority: "auxiliary",
+      classification,
+      notes: `Referencia global criada a partir do personagem ${character.displayName} (${character.id}), estado ${asset.state}, asset #${asset.id}, status ${asset.status}. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens.`,
+      active: true,
+    });
+    references.push({ id, path: asset.path, storagePath, state: asset.state, action: existed ? "updated" : "created" });
+  }
+
+  await persistCatalogFromSupabase();
+  return {
+    characterId: character.id,
+    displayName: character.displayName,
+    exported: references.length,
+    created: references.filter((item) => item.action === "created").length,
+    updated: references.filter((item) => item.action === "updated").length,
+    references,
+  };
+}
+
+function composePrompt({ character, state, instruction, sourceAssetPath, referencePaths }) {
+  const identityPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, "identity-lock.md");
+  const identityText = existsSync(identityPath) ? readFileSync(identityPath, "utf8") : "";
+  const basePromptPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, `${state}-v1.prompt.txt`);
+  const basePrompt = existsSync(basePromptPath) ? readFileSync(basePromptPath, "utf8") : "";
+  const activeReferences = referencePaths.length
+    ? `\nActive reference paths: ${referencePaths.join(", ")}`
+    : "";
+
+  return [
+    "Dream Path RPG sprite regeneration request.",
+    `Character: ${character.displayName} (${character.id}).`,
+    `State: ${state}.`,
+    `Target/source asset: ${sourceAssetPath || "none"}.`,
+    "Keep identity locked: same anatomy, outfit, weapon, palette family, outline weight and facing direction.",
+    "Output a clean PNG sprite with real transparent alpha. No baked checkerboard, no background, no text, no UI, no watermark.",
+    "Use fantasy pixel art with clear clusters, selective dark outline and nearest-neighbor readability.",
+    "Frame target: full body in 256x256 master-frame composition, feet near Y=236, at least 16px transparent margin.",
+    activeReferences,
+    identityText ? `\nIdentity lock:\n${identityText}` : "",
+    basePrompt ? `\nBase prompt:\n${basePrompt}` : "",
+    `\nUser correction:\n${instruction}`,
+  ].filter(Boolean).join("\n");
+}
+
+function insertMessage(characterId, state, role, content, jobId = null) {
+  db.prepare(`
+    INSERT INTO messages (character_id, state, role, content, job_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(characterId, state, role, content, jobId, now());
+}
+
+function insertJob({ characterId, state, instruction, prompt, sourceAssetPath }) {
+  return Number(db.prepare(`
+    INSERT INTO jobs (
+      character_id, state, kind, status, instruction, prompt, source_asset_path, created_at, updated_at
+    )
+    VALUES (?, ?, 'regeneration', 'queued', ?, ?, ?, ?, ?)
+  `).run(characterId, state, instruction, prompt, sourceAssetPath || null, now(), now()).lastInsertRowid);
+}
+
+function updateJob(id, changes) {
+  const existing = hydrateJob(db.prepare("SELECT * FROM jobs WHERE id = ?").get(id));
+  const updated = { ...existing, ...changes };
+  db.prepare(`
+    UPDATE jobs
+    SET status=?, output_path=?, raw_output_path=?, validation_report=?, error=?, updated_at=?
+    WHERE id=?
+  `).run(
+    updated.status,
+    updated.outputPath || null,
+    updated.rawOutputPath || null,
+    updated.validationReport || null,
+    updated.error || null,
+    now(),
+    id,
+  );
+}
+
+async function callOpenAIImage({ prompt, imagePaths }) {
+  const model = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2";
+  if (imagePaths.length) {
+    const form = new FormData();
+    form.append("model", model);
+    form.append("prompt", prompt);
+    form.append("size", "1024x1024");
+    form.append("quality", process.env.OPENAI_IMAGE_QUALITY || "medium");
+    form.append("output_format", "png");
+    form.append("background", "transparent");
+    for (const imagePath of imagePaths.slice(0, 8)) {
+      const full = safeResolve(imagePath);
+      const content = readFileSync(full);
+      form.append("image[]", new Blob([content], { type: mimeType(full).split(";")[0] }), basename(full));
+    }
+
+    const response = await fetch("https://api.openai.com/v1/images/edits", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${process.env.OPENAI_API_KEY}` },
+      body: form,
+    });
+    return imageBufferFromResponse(response);
+  }
+
+  const response = await fetch("https://api.openai.com/v1/images/generations", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      prompt,
+      size: "1024x1024",
+      quality: process.env.OPENAI_IMAGE_QUALITY || "medium",
+      output_format: "png",
+      background: "transparent",
+      n: 1,
+    }),
+  });
+  return imageBufferFromResponse(response);
+}
+
+async function imageBufferFromResponse(response) {
+  const payloadText = await response.text();
+  if (!response.ok) {
+    throw new Error(payloadText || `OpenAI image request failed with ${response.status}`);
+  }
+  const payload = JSON.parse(payloadText);
+  const b64 = payload.data?.[0]?.b64_json;
+  if (!b64) throw new Error("OpenAI response did not include b64_json image data.");
+  return Buffer.from(b64, "base64");
+}
+
+function runPython(args) {
+  const result = spawnSync("python", args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  return {
+    code: result.status ?? 1,
+    stdout: result.stdout || "",
+    stderr: result.stderr || "",
+  };
+}
+
+function stateOutputPath(character, state, suffix) {
+  const family = character.family || "uncategorized";
+  return `art-pipeline/sources/monsters/${family}/${character.id}/${state}-${suffix}.png`;
+}
+
+async function createGeneration(body) {
+  const characterRow = db.prepare("SELECT * FROM characters WHERE id = ?").get(body.characterId);
+  if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(characterRow);
+  const state = body.state || "idle";
+  const instruction = String(body.instruction || "").trim();
+  if (!instruction) throw Object.assign(new Error("Missing generation instruction."), { statusCode: 400 });
+
+  let sourceAssetPath = body.sourceAssetPath || null;
+  if (!sourceAssetPath && body.sourceAssetId) {
+    const sourceAsset = db.prepare("SELECT * FROM assets WHERE id = ?").get(Number(body.sourceAssetId));
+    sourceAssetPath = sourceAsset?.path || null;
+  }
+  let referencePaths = Array.isArray(body.referencePaths) ? body.referencePaths.filter(Boolean) : [];
+  if (!referencePaths.length && Array.isArray(body.referenceIds) && body.referenceIds.length) {
+    const placeholders = body.referenceIds.map(() => "?").join(",");
+    referencePaths = db.prepare(`SELECT path FROM references_gallery WHERE id IN (${placeholders}) AND active = 1`)
+      .all(...body.referenceIds.map(Number))
+      .map((row) => row.path)
+      .filter(Boolean);
+  }
+  const imagePaths = [];
+  if (sourceAssetPath && existsSync(safeResolve(sourceAssetPath))) imagePaths.push(sourceAssetPath);
+  for (const referencePath of referencePaths) {
+    if (referencePath && existsSync(safeResolve(referencePath))) imagePaths.push(referencePath);
+  }
+
+  const prompt = composePrompt({ character, state, instruction, sourceAssetPath, referencePaths });
+  const jobId = insertJob({ characterId: character.id, state, instruction, prompt, sourceAssetPath });
+  insertMessage(character.id, state, "user", instruction, jobId);
+
+  if (!process.env.OPENAI_API_KEY) {
+    updateJob(jobId, {
+      status: "awaiting_api_key",
+      error: "OPENAI_API_KEY is not configured.",
+    });
+    insertMessage(
+      character.id,
+      state,
+      "assistant",
+      "Job registrado. Configure OPENAI_API_KEY e reenvie para gerar a imagem.",
+      jobId,
+    );
+    return hydrateJob(db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId));
+  }
+
+  updateJob(jobId, { status: "running" });
+  try {
+    const imageBuffer = await callOpenAIImage({ prompt, imagePaths });
+    const rawPath = `art-pipeline/previews/${character.id}-${state}-job-${jobId}-raw.png`;
+    const outputPath = stateOutputPath(character, state, `job-${jobId}`);
+    mkdirSync(resolve(safeResolve(rawPath), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(outputPath), ".."), { recursive: true });
+    writeFileSync(safeResolve(rawPath), imageBuffer);
+
+    const prepare = runPython([
+      "art-pipeline/tools/prepare_sprite_frame.py",
+      "--input",
+      rawPath,
+      "--output",
+      outputPath,
+      "--canvas-size",
+      "256x256",
+      "--min-margin",
+      "16",
+      "--expected-feet-y",
+      "236",
+    ]);
+    if (prepare.code !== 0) {
+      throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
+    }
+
+    const validation = runValidation({
+      input: outputPath,
+      characterId: character.id,
+      state,
+      frameSize: "256x256",
+      expectedFeetY: 236,
+      fps: 8,
+    });
+
+    const assetId = upsertAsset({
+      characterId: character.id,
+      state,
+      path: outputPath,
+      kind: "generated",
+      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      frameCount: validation.frameCount || 1,
+      fps: 8,
+      validationReport: validation.outputs?.report || null,
+      contactSheet: validation.outputs?.contactSheet || null,
+      animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
+      notes: `Generated by job ${jobId}.`,
+    });
+
+    updateJob(jobId, {
+      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      outputPath,
+      rawOutputPath: rawPath,
+      validationReport: validation.outputs?.report || null,
+      error: validation.failures?.join("; ") || null,
+    });
+    insertMessage(
+      character.id,
+      state,
+      "assistant",
+      validation.pass
+        ? `Imagem gerada e validada como asset #${assetId}: ${outputPath}`
+        : `Imagem gerada, mas falhou na validacao tecnica: ${(validation.failures || []).join("; ")}`,
+      jobId,
+    );
+    return hydrateJob(db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId));
+  } catch (error) {
+    updateJob(jobId, { status: "failed", error: error.message });
+    insertMessage(character.id, state, "assistant", `Falha na geracao: ${error.message}`, jobId);
+    return hydrateJob(db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId));
+  }
+}
+
+function runValidation({ input, characterId, state, frameSize = "256x256", expectedFeetY = 236, fps = 8, outputDir = "art-pipeline/previews" }) {
+  const result = runPython([
+    "art-pipeline/tools/validate_sprite_asset.py",
+    "--input",
+    input,
+    "--entity",
+    characterId,
+    "--state",
+    state,
+    "--frame-size",
+    frameSize,
+    "--expected-feet-y",
+    String(expectedFeetY),
+    "--fps",
+    String(fps),
+    "--output-dir",
+    outputDir,
+  ]);
+  const reportMatch = result.stdout.match(/\{[\s\S]*\}\s*$/);
+  if (!reportMatch) {
+    throw new Error(`Validation did not return JSON. ${result.stderr || result.stdout}`);
+  }
+  return JSON.parse(reportMatch[0]);
+}
+
+async function uploadValidationOutputs(validation, prefix) {
+  const outputs = validation.outputs || {};
+  const uploaded = {};
+  for (const [key, value] of Object.entries(outputs)) {
+    if (!value || !existsSync(safeResolve(value))) continue;
+    const storage = await uploadLocalFile(value, storagePathForLocal(value, prefix));
+    uploaded[key] = storage.storagePath;
+  }
+  return uploaded;
+}
+
+async function insertMessageSupabase(characterId, state, role, content, jobId = null) {
+  assertSupabase(await supabase.from("messages").insert({
+    character_id: characterId,
+    state,
+    role,
+    content,
+    job_id: jobId,
+  }));
+}
+
+async function insertJobSupabase({ characterId, state, instruction, prompt, sourceAssetPath }) {
+  const data = assertSupabase(await supabase.from("jobs").insert({
+    character_id: characterId,
+    state,
+    kind: "regeneration",
+    status: "queued",
+    instruction,
+    prompt,
+    source_asset_path: sourceAssetPath || null,
+    updated_at: now(),
+  }).select().single());
+  return hydrateJob(data).id;
+}
+
+async function updateJobSupabase(id, changes) {
+  const existing = hydrateJob(assertSupabase(await supabase.from("jobs").select("*").eq("id", id).single()));
+  const updated = { ...existing, ...changes };
+  assertSupabase(await supabase.from("jobs").update({
+    status: updated.status,
+    output_path: updated.outputPath || null,
+    raw_output_path: updated.rawOutputPath || null,
+    validation_report: updated.validationReport || null,
+    error: updated.error || null,
+    updated_at: now(),
+  }).eq("id", id));
+}
+
+async function remoteReferencesByIds(referenceIds) {
+  if (!Array.isArray(referenceIds) || !referenceIds.length) return [];
+  return assertSupabase(
+    await supabase.from("references_gallery").select("*").in("id", referenceIds.map(Number)).eq("active", true),
+  ).map(hydrateReference);
+}
+
+async function createGenerationSupabase(body) {
+  const characterRow = assertSupabase(await supabase.from("characters").select("*").eq("id", body.characterId).maybeSingle());
+  if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const character = hydrateCharacter(characterRow);
+  const state = body.state || "idle";
+  const instruction = String(body.instruction || "").trim();
+  if (!instruction) throw Object.assign(new Error("Missing generation instruction."), { statusCode: 400 });
+
+  let sourceAsset = null;
+  if (body.sourceAssetId) {
+    sourceAsset = assertSupabase(await supabase.from("assets").select("*").eq("id", Number(body.sourceAssetId)).maybeSingle());
+  }
+  let sourceAssetPath = body.sourceAssetPath || sourceAsset?.path || sourceAsset?.storage_path || null;
+  const references = await remoteReferencesByIds(body.referenceIds || []);
+  let referencePaths = references.map((reference) => reference.path || reference.storagePath || reference.title).filter(Boolean);
+  if (!referencePaths.length && Array.isArray(body.referencePaths)) {
+    referencePaths = body.referencePaths.filter(Boolean);
+  }
+
+  const prompt = composePrompt({ character, state, instruction, sourceAssetPath, referencePaths });
+  const jobId = await insertJobSupabase({ characterId: character.id, state, instruction, prompt, sourceAssetPath });
+  await insertMessageSupabase(character.id, state, "user", instruction, jobId);
+
+  if (!process.env.OPENAI_API_KEY) {
+    await updateJobSupabase(jobId, {
+      status: "awaiting_api_key",
+      error: "OPENAI_API_KEY is not configured.",
+    });
+    await insertMessageSupabase(
+      character.id,
+      state,
+      "assistant",
+      "Job registrado. Configure OPENAI_API_KEY e reenvie para gerar a imagem.",
+      jobId,
+    );
+    return hydrateJob(assertSupabase(await supabase.from("jobs").select("*").eq("id", jobId).single()));
+  }
+
+  const imagePaths = [];
+  if (sourceAsset) {
+    const localSource = await localPathForRemoteAsset(hydrateAsset(sourceAsset));
+    if (localSource) imagePaths.push(localSource);
+  } else if (body.sourceAssetPath && existsSync(safeResolve(body.sourceAssetPath))) {
+    imagePaths.push(body.sourceAssetPath);
+  }
+  for (const reference of references) {
+    if (reference.path && existsSync(safeResolve(reference.path))) {
+      imagePaths.push(reference.path);
+    } else if (reference.storagePath) {
+      imagePaths.push(await downloadStorageFile(
+        reference.storageBucket || SUPABASE_BUCKET,
+        reference.storagePath,
+        `.cache/supabase/${reference.storagePath}`,
+      ));
+    }
+  }
+
+  await updateJobSupabase(jobId, { status: "running" });
+  try {
+    const imageBuffer = await callOpenAIImage({ prompt, imagePaths });
+    const rawLocalPath = `.cache/supabase/generated/${character.id}/${state}/job-${jobId}-raw.png`;
+    const outputLocalPath = `.cache/supabase/generated/${character.id}/${state}/job-${jobId}.png`;
+    mkdirSync(resolve(safeResolve(rawLocalPath), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(outputLocalPath), ".."), { recursive: true });
+    writeFileSync(safeResolve(rawLocalPath), imageBuffer);
+
+    const prepare = runPython([
+      "art-pipeline/tools/prepare_sprite_frame.py",
+      "--input",
+      rawLocalPath,
+      "--output",
+      outputLocalPath,
+      "--canvas-size",
+      "256x256",
+      "--min-margin",
+      "16",
+      "--expected-feet-y",
+      "236",
+    ]);
+    if (prepare.code !== 0) throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
+
+    const validation = runValidation({
+      input: outputLocalPath,
+      characterId: character.id,
+      state,
+      frameSize: "256x256",
+      expectedFeetY: 236,
+      fps: 8,
+      outputDir: `.cache/supabase/previews/${jobId}`,
+    });
+
+    const mainStorage = await uploadLocalFile(outputLocalPath, `assets/${character.id}/${state}/job-${jobId}.png`);
+    const rawStorage = await uploadLocalFile(rawLocalPath, `raw/${character.id}/${state}/job-${jobId}-raw.png`);
+    const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${character.id}/${state}/job-${jobId}`);
+
+    const assetId = await upsertAssetSupabase({
+      characterId: character.id,
+      state,
+      path: outputLocalPath,
+      storageBucket: mainStorage.storageBucket,
+      storagePath: mainStorage.storagePath,
+      publicUrl: mainStorage.publicUrl,
+      kind: "generated",
+      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      frameCount: validation.frameCount || 1,
+      fps: 8,
+      validationReport: uploadedOutputs.report || null,
+      contactSheet: uploadedOutputs.contactSheet || null,
+      animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || null,
+      notes: `Generated by Supabase job ${jobId}.`,
+    });
+
+    await updateJobSupabase(jobId, {
+      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      outputPath: mainStorage.storagePath,
+      rawOutputPath: rawStorage.storagePath,
+      validationReport: uploadedOutputs.report || null,
+      error: validation.failures?.join("; ") || null,
+    });
+    await insertMessageSupabase(
+      character.id,
+      state,
+      "assistant",
+      validation.pass
+        ? `Imagem gerada, enviada ao Supabase Storage e validada como asset #${assetId}.`
+        : `Imagem enviada ao Supabase Storage, mas falhou na validacao tecnica: ${(validation.failures || []).join("; ")}`,
+      jobId,
+    );
+    await persistCatalogFromSupabase();
+    return hydrateJob(assertSupabase(await supabase.from("jobs").select("*").eq("id", jobId).single()));
+  } catch (error) {
+    await updateJobSupabase(jobId, { status: "failed", error: error.message });
+    await insertMessageSupabase(character.id, state, "assistant", `Falha na geracao: ${error.message}`, jobId);
+    return hydrateJob(assertSupabase(await supabase.from("jobs").select("*").eq("id", jobId).single()));
+  }
+}
+
+async function validateAssetSupabase(assetId) {
+  const row = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
+  if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
+  const asset = hydrateAsset(row);
+  const localPath = await localPathForRemoteAsset(asset);
+  if (!localPath) throw Object.assign(new Error("Asset file is not available locally or in Supabase Storage."), { statusCode: 400 });
+  const validation = runValidation({
+    input: localPath,
+    characterId: asset.characterId,
+    state: asset.state,
+    frameSize: "256x256",
+    expectedFeetY: 236,
+    fps: asset.fps || 8,
+    outputDir: `.cache/supabase/validation/${assetId}`,
+  });
+  const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${asset.characterId}/${asset.state}/asset-${assetId}`);
+  assertSupabase(await supabase.from("assets").update({
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    frame_count: validation.frameCount || asset.frameCount,
+    validation_report: uploadedOutputs.report || asset.validationReport,
+    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
+    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    updated_at: now(),
+  }).eq("id", assetId));
+  await persistCatalogFromSupabase();
+  return validation;
+}
+
+async function approveAssetSupabase(assetId) {
+  const row = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
+  if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
+  const asset = hydrateAsset(row);
+  const localPath = await localPathForRemoteAsset(asset);
+  if (!localPath) throw Object.assign(new Error("Asset file is not available locally or in Supabase Storage."), { statusCode: 400 });
+
+  const validation = runValidation({
+    input: localPath,
+    characterId: asset.characterId,
+    state: asset.state,
+    frameSize: "256x256",
+    expectedFeetY: 236,
+    fps: asset.fps || 8,
+    outputDir: `.cache/supabase/approval/${assetId}`,
+  });
+  if (!validation.pass) {
+    throw Object.assign(new Error(`Asset falhou na validacao: ${(validation.failures || []).join("; ")}`), { statusCode: 400 });
+  }
+  const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${asset.characterId}/${asset.state}/asset-${assetId}`);
+  const runtimeLocalPath = validation.outputs?.runtimeSheet && existsSync(safeResolve(validation.outputs.runtimeSheet))
+    ? validation.outputs.runtimeSheet
+    : localPath;
+  const exportStorage = await uploadLocalFile(runtimeLocalPath, `exports/${asset.characterId}/${asset.state}-runtime.png`);
+
+  assertSupabase(await supabase.from("assets").update({
+    status: "approved",
+    frame_count: validation.frameCount || asset.frameCount,
+    validation_report: uploadedOutputs.report || asset.validationReport,
+    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
+    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    export_path: exportStorage.storagePath,
+    updated_at: now(),
+  }).eq("id", assetId));
+
+  assertSupabase(await supabase.from("states").upsert({
+    character_id: asset.characterId,
+    state: asset.state,
+    status: "approved",
+    path: asset.path || null,
+    storage_bucket: asset.storageBucket || SUPABASE_BUCKET,
+    storage_path: asset.storagePath,
+    public_url: asset.publicUrl || null,
+    frames: validation.frameCount || asset.frameCount,
+    fps: asset.fps || null,
+    validation_report: uploadedOutputs.report || asset.validationReport,
+    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
+    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    updated_at: now(),
+  }, { onConflict: "character_id,state" }));
+
+  if (asset.state === "idle") {
+    assertSupabase(await supabase.from("characters").update({
+      approval_status: "idle_approved",
+      next_action: "Criar run, attack, hit e death",
+      updated_at: now(),
+    }).eq("id", asset.characterId));
+    for (const nextState of ["run", "attack", "hit", "death"]) {
+      assertSupabase(await supabase.from("states").update({
+        status: "planned",
+        updated_at: now(),
+      }).eq("character_id", asset.characterId).eq("state", nextState).like("status", "blocked_%"));
+    }
+  } else {
+    assertSupabase(await supabase.from("characters").update({
+      approval_status: "in_production",
+      next_action: "Continuar estados pendentes",
+      updated_at: now(),
+    }).eq("id", asset.characterId));
+  }
+
+  await persistCatalogFromSupabase();
+  return hydrateAsset(assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).single()));
+}
+
+function validateAsset(assetId) {
+  const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
+  if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
+  const asset = hydrateAsset(row);
+  const validation = runValidation({
+    input: asset.path,
+    characterId: asset.characterId,
+    state: asset.state,
+    frameSize: "256x256",
+    expectedFeetY: 236,
+    fps: asset.fps || 8,
+  });
+  db.prepare(`
+    UPDATE assets
+    SET status=?, frame_count=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
+    WHERE id=?
+  `).run(
+    validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    validation.frameCount || asset.frameCount,
+    validation.outputs?.report || null,
+    validation.outputs?.contactSheet || null,
+    validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
+    now(),
+    assetId,
+  );
+  return validation;
+}
+
+function approveAsset(assetId) {
+  const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
+  if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
+  const asset = hydrateAsset(row);
+  const validation = asset.validationReport && existsSync(safeResolve(asset.validationReport))
+    ? readJson(safeResolve(asset.validationReport), null)
+    : null;
+  const runtimeSource = validation?.outputs?.runtimeSheet || asset.path;
+  const exportPath = `art-pipeline/exports/${asset.characterId}/${asset.state}-runtime.png`;
+  mkdirSync(resolve(safeResolve(exportPath), ".."), { recursive: true });
+  copyFileSync(safeResolve(runtimeSource), safeResolve(exportPath));
+
+  db.prepare("UPDATE assets SET status='approved', export_path=?, updated_at=? WHERE id=?")
+    .run(exportPath, now(), assetId);
+  db.prepare(`
+    UPDATE states
+    SET status='approved', path=?, frames=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
+    WHERE character_id=? AND state=?
+  `).run(
+    asset.path,
+    asset.frameCount || null,
+    asset.fps || null,
+    asset.validationReport || null,
+    asset.contactSheet || null,
+    asset.animatedPreview || null,
+    now(),
+    asset.characterId,
+    asset.state,
+  );
+
+  if (asset.state === "idle") {
+    db.prepare("UPDATE characters SET approval_status='idle_approved', next_action='Criar run, attack, hit e death', updated_at=? WHERE id=?")
+      .run(now(), asset.characterId);
+    for (const state of ["run", "attack", "hit", "death"]) {
+      db.prepare("UPDATE states SET status='planned', updated_at=? WHERE character_id=? AND state=? AND status LIKE 'blocked_%'")
+        .run(now(), asset.characterId, state);
+    }
+  } else {
+    db.prepare("UPDATE characters SET approval_status='in_production', next_action='Continuar estados pendentes', updated_at=? WHERE id=?")
+      .run(now(), asset.characterId);
+  }
+
+  persistCatalogFromDb();
+  return hydrateAsset(db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId));
+}
+
+function persistCatalogFromDb() {
+  const catalogPath = join(ROOT, "art-pipeline", "catalog", "monsters.json");
+  const characters = db.prepare("SELECT * FROM characters ORDER BY family, first_stage, id").all().map(hydrateCharacter);
+  const states = db.prepare("SELECT * FROM states ORDER BY character_id, state").all().map(hydrateState);
+  const references = db.prepare("SELECT * FROM references_gallery ORDER BY id").all().map(hydrateReference);
+
+  const catalog = {
+    schemaVersion: 1,
+    exportedFrom: "data/sprite-pipeline.sqlite",
+    exportedAt: now(),
+    monsters: characters.map((character) => {
+      const characterStates = Object.fromEntries(
+        states
+          .filter((state) => state.characterId === character.id)
+          .map((state) => [
+            state.state,
+            {
+              path: state.path,
+              status: state.status,
+              version: state.version,
+              frames: state.frames,
+              fps: state.fps,
+              validationReport: state.validationReport,
+              contactSheet: state.contactSheet,
+              animatedPreview: state.animatedPreview,
+              notes: state.notes,
+            },
+          ]),
+      );
+      return {
+        id: character.id,
+        displayName: character.displayName,
+        family: character.family,
+        role: character.role,
+        tier: character.tier,
+        firstStage: character.firstStage,
+        facing: character.facing,
+        masterFrame: character.masterFrame,
+        runtimeFrame: character.runtimeFrame,
+        palette: character.palette,
+        silhouette: character.silhouette,
+        outfit: character.outfit,
+        weapon: character.weapon,
+        canonicalReference: characterStates.idle?.status === "approved" ? characterStates.idle?.path : null,
+        auxiliaryReferences: references
+          .filter((reference) => !reference.characterId || reference.characterId === character.id)
+          .map((reference) => ({
+            title: reference.title,
+            path: reference.path,
+            kind: reference.kind,
+            priority: reference.priority,
+            classification: reference.classification,
+            active: reference.active,
+            notes: reference.notes,
+          })),
+        states: characterStates,
+        approvalStatus: character.approvalStatus,
+        version: character.version,
+      };
+    }),
+  };
+  writeJson(catalogPath, catalog);
+}
+
+async function persistCatalogFromSupabase() {
+  if (!isSupabaseEnabled()) {
+    persistCatalogFromDb();
+    return;
+  }
+
+  const catalogPath = join(ROOT, "art-pipeline", "catalog", "monsters.json");
+  const characters = assertSupabase(await supabase.from("characters").select("*").order("family").order("first_stage").order("id")).map(hydrateCharacter);
+  const states = assertSupabase(await supabase.from("states").select("*").order("character_id").order("state")).map(hydrateState);
+  const references = assertSupabase(await supabase.from("references_gallery").select("*").order("id")).map(hydrateReference);
+
+  const catalog = {
+    schemaVersion: 1,
+    exportedFrom: "supabase",
+    exportedAt: now(),
+    supabase: {
+      url: SUPABASE_URL,
+      bucket: SUPABASE_BUCKET,
+      storagePublic: SUPABASE_STORAGE_PUBLIC,
+    },
+    monsters: characters.map((character) => {
+      const characterStates = Object.fromEntries(
+        states
+          .filter((state) => state.characterId === character.id)
+          .map((state) => [
+            state.state,
+            {
+              path: state.path,
+              storageBucket: state.storageBucket,
+              storagePath: state.storagePath,
+              publicUrl: state.publicUrl,
+              status: state.status,
+              version: state.version,
+              frames: state.frames,
+              fps: state.fps,
+              validationReport: state.validationReport,
+              contactSheet: state.contactSheet,
+              animatedPreview: state.animatedPreview,
+              notes: state.notes,
+            },
+          ]),
+      );
+      return {
+        id: character.id,
+        displayName: character.displayName,
+        family: character.family,
+        role: character.role,
+        tier: character.tier,
+        firstStage: character.firstStage,
+        facing: character.facing,
+        masterFrame: character.masterFrame,
+        runtimeFrame: character.runtimeFrame,
+        palette: character.palette,
+        silhouette: character.silhouette,
+        outfit: character.outfit,
+        weapon: character.weapon,
+        canonicalReference: characterStates.idle?.status === "approved"
+          ? characterStates.idle?.storagePath || characterStates.idle?.path
+          : null,
+        auxiliaryReferences: references
+          .filter((reference) => !reference.characterId || reference.characterId === character.id)
+          .map((reference) => ({
+            title: reference.title,
+            path: reference.path,
+            storageBucket: reference.storageBucket,
+            storagePath: reference.storagePath,
+            publicUrl: reference.publicUrl,
+            kind: reference.kind,
+            priority: reference.priority,
+            classification: reference.classification,
+            active: reference.active,
+            notes: reference.notes,
+          })),
+        states: characterStates,
+        approvalStatus: character.approvalStatus,
+        version: character.version,
+      };
+    }),
+  };
+  writeJson(catalogPath, catalog);
+}
+
+async function handleApi(req, res, url) {
+  if (req.method === "GET" && url.pathname === "/api/bootstrap") {
+    if (!isSupabaseEnabled()) scanReferences();
+    sendJson(res, 200, await getDashboard());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/characters/template.csv") {
+    sendCsv(res, "modelo-personagens-dream-path.csv", characterTemplateCsv());
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/characters") {
+    sendJson(res, 201, shouldUseSupabase()
+      ? await createCharacterSupabase(await parseBody(req))
+      : createCharacter(await parseBody(req)));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/characters/import-csv") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await importCharactersFromCsvSupabase(body.csv)
+      : importCharactersFromCsv(body.csv));
+    return;
+  }
+
+  const characterPatch = url.pathname.match(/^\/api\/characters\/([^/]+)$/);
+  if (req.method === "PATCH" && characterPatch) {
+    sendJson(res, 200, shouldUseSupabase()
+      ? await updateCharacterSupabase(decodeURIComponent(characterPatch[1]), await parseBody(req))
+      : updateCharacter(decodeURIComponent(characterPatch[1]), await parseBody(req)));
+    return;
+  }
+
+  if (req.method === "DELETE" && characterPatch) {
+    sendJson(res, 200, shouldUseSupabase()
+      ? await deleteCharacterSupabase(decodeURIComponent(characterPatch[1]))
+      : deleteCharacter(decodeURIComponent(characterPatch[1])));
+    return;
+  }
+
+  const characterSendReferences = url.pathname.match(/^\/api\/characters\/([^/]+)\/send-to-references$/);
+  if (req.method === "POST" && characterSendReferences) {
+    sendJson(res, 200, shouldUseSupabase()
+      ? await sendCharacterToReferencesSupabase(decodeURIComponent(characterSendReferences[1]))
+      : sendCharacterToReferences(decodeURIComponent(characterSendReferences[1])));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/references") {
+    sendJson(res, 201, shouldUseSupabase()
+      ? await createReferenceSupabase(await parseBody(req))
+      : createReference(await parseBody(req)));
+    return;
+  }
+
+  const referencePatch = url.pathname.match(/^\/api\/references\/(\d+)$/);
+  if (req.method === "PATCH" && referencePatch) {
+    sendJson(res, 200, shouldUseSupabase()
+      ? await updateReferenceSupabase(Number(referencePatch[1]), await parseBody(req))
+      : updateReference(Number(referencePatch[1]), await parseBody(req)));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/generation") {
+    sendJson(res, 200, shouldUseSupabase()
+      ? await createGenerationSupabase(await parseBody(req))
+      : await createGeneration(await parseBody(req)));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/assets/validate") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await validateAssetSupabase(Number(body.assetId))
+      : validateAsset(Number(body.assetId)));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/assets/approve") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await approveAssetSupabase(Number(body.assetId))
+      : approveAsset(Number(body.assetId)));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/supabase/migrate-local") {
+    if (!isSupabaseEnabled()) {
+      sendJson(res, 400, { error: "SUPABASE_URL e SUPABASE_SECRET_KEY precisam estar configuradas." });
+      return;
+    }
+    sendJson(res, 200, await syncLocalToSupabase());
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sync-catalog") {
+    if (shouldUseSupabase()) {
+      await persistCatalogFromSupabase();
+    } else {
+      persistCatalogFromDb();
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  sendJson(res, 404, { error: "API route not found." });
+}
+
+function handleMedia(res, url) {
+  const path = url.searchParams.get("path");
+  if (!path) {
+    sendText(res, 400, "Missing path.");
+    return;
+  }
+  serveFile(res, safeResolve(path));
+}
+
+function handleStatic(req, res, url) {
+  let pathName = decodeURIComponent(url.pathname);
+  if (pathName === "/") pathName = "/index.html";
+  const filePath = safeResolve(join("public", pathName));
+  if (!filePath.startsWith(join(ROOT, "public"))) {
+    sendText(res, 400, "Bad request");
+    return;
+  }
+  if (!existsSync(filePath) && extname(filePath) === "") {
+    serveFile(res, join(ROOT, "public", "index.html"));
+    return;
+  }
+  serveFile(res, filePath);
+}
+
+ensureSchema();
+seedFromCatalog();
+scanReferences();
+dedupeReferences();
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url || "/", "http://localhost");
+  try {
+    if (url.pathname.startsWith("/api/")) {
+      await handleApi(req, res, url);
+      return;
+    }
+    if (url.pathname === "/media") {
+      handleMedia(res, url);
+      return;
+    }
+    handleStatic(req, res, url);
+  } catch (error) {
+    sendJson(res, error.statusCode || 500, { error: error.message || "Internal error" });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Sprite pipeline UI running at http://localhost:${PORT}`);
+  console.log(`Database: ${pathToFileURL(DB_PATH).href}`);
+});

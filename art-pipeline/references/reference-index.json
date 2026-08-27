@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "scanDate": "2026-08-27",
+  "scannedDirectories": [
+    "docs/art/",
+    "docs/art/sprite-previews/",
+    "docs/art/production-sheets/",
+    "src/assets/",
+    "art-pipeline/references/"
+  ],
+  "localImagesFound": [],
+  "conversationReferences": [
+    {
+      "id": "conversation-image-2026-08-27",
+      "characterId": "goblin-assassin",
+      "classification": [
+        "identity reference",
+        "style reference",
+        "palette reference",
+        "proportion reference",
+        "framing reference"
+      ],
+      "priority": "identity",
+      "notes": "User-provided goblin assassin example image. Use only as visual identity guidance; do not copy the exact art."
+    }
+  ],
+  "negativeReferences": []
+}

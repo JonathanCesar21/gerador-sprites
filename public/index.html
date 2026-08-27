@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dream Path Sprite Pipeline</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">DP</span>
+          <div>
+            <strong>Sprite Pipeline</strong>
+            <small>Dream Path RPG</small>
+          </div>
+        </div>
+        <nav class="nav">
+          <button class="nav-button active" data-view="dashboard">Painel</button>
+          <button class="nav-button" data-view="characters">Personagens</button>
+          <button class="nav-button" data-view="review">Revisao</button>
+          <button class="nav-button" data-view="references">Referencias</button>
+          <button class="nav-button" data-view="jobs">Jobs</button>
+        </nav>
+        <div class="sidebar-foot">
+          <span id="apiStatus" class="status-dot"></span>
+          <span id="apiLabel">API</span>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <h1 id="viewTitle">Painel</h1>
+            <p id="viewSubtitle"></p>
+          </div>
+          <div class="topbar-actions">
+            <select id="characterSelect"></select>
+            <button id="refreshButton" class="button secondary">Atualizar</button>
+          </div>
+        </header>
+        <section id="app" class="view"></section>
+      </main>
+    </div>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

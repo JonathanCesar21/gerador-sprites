@@ -1,0 +1,112 @@
+{
+  "entity": "goblin-assassin",
+  "state": "idle",
+  "input": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+  "sourceMode": "RGBA",
+  "imageSize": [
+    1024,
+    256
+  ],
+  "frameSize": [
+    256,
+    256
+  ],
+  "runtimeSize": [
+    128,
+    128
+  ],
+  "frameCount": 4,
+  "pass": true,
+  "failures": [],
+  "warnings": [],
+  "manualChecksRequired": [
+    "visual identity approval",
+    "no duplicated limbs",
+    "no clothing, weapon or anatomy drift",
+    "facing direction",
+    "palette consistency against canonical reference",
+    "animation readability in game context"
+  ],
+  "outputs": {
+    "contactSheet": "art-pipeline/previews/goblin-assassin-idle-contact.png",
+    "preview": "art-pipeline/previews/goblin-assassin-idle-preview-4x.png",
+    "animatedPreview": "art-pipeline/previews/goblin-assassin-idle-preview.gif",
+    "animatedPreviewUpscaled": "art-pipeline/previews/goblin-assassin-idle-preview-4x.gif",
+    "runtimeSheet": "art-pipeline/previews/goblin-assassin-idle-runtime-sheet.png",
+    "report": "art-pipeline/previews/goblin-assassin-idle-validation.json"
+  },
+  "frames": [
+    {
+      "index": 0,
+      "bbox": [
+        28,
+        16,
+        228,
+        237
+      ],
+      "opaquePixels": 20982,
+      "edgeFringeCandidates": 58,
+      "minMargin": 16,
+      "feetY": 236,
+      "feetDelta": 0,
+      "touchesEdge": false,
+      "passMargin": true,
+      "passFeetY": true,
+      "warnings": []
+    },
+    {
+      "index": 1,
+      "bbox": [
+        28,
+        17,
+        228,
+        238
+      ],
+      "opaquePixels": 20982,
+      "edgeFringeCandidates": 58,
+      "minMargin": 17,
+      "feetY": 237,
+      "feetDelta": 1,
+      "touchesEdge": false,
+      "passMargin": true,
+      "passFeetY": true,
+      "warnings": []
+    },
+    {
+      "index": 2,
+      "bbox": [
+        28,
+        16,
+        228,
+        237
+      ],
+      "opaquePixels": 20982,
+      "edgeFringeCandidates": 58,
+      "minMargin": 16,
+      "feetY": 236,
+      "feetDelta": 0,
+      "touchesEdge": false,
+      "passMargin": true,
+      "passFeetY": true,
+      "warnings": []
+    },
+    {
+      "index": 3,
+      "bbox": [
+        28,
+        17,
+        228,
+        238
+      ],
+      "opaquePixels": 20982,
+      "edgeFringeCandidates": 58,
+      "minMargin": 17,
+      "feetY": 237,
+      "feetDelta": 1,
+      "touchesEdge": false,
+      "passMargin": true,
+      "passFeetY": true,
+      "warnings": []
+    }
+  ]
+}

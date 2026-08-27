@@ -1,0 +1,8 @@
+Use case: stylized-concept
+Asset type: Dream Path RPG enemy sprite master frame
+Primary request: create an original 2D pixel art idle sprite for goblin-assassin, using the provided goblin assassin example image as identity reference only.
+Input image: Image 1 is the identity/style reference. Preserve the small agile goblin assassin concept, but do not copy the exact artwork.
+Subject: small agile goblin assassin, slim moss-green body, yellow eyes, large pointed ears, brown leather hood, simple torn leather clothes, belt, small pouches, tan cloth wraps, short dagger in the right hand, sly expression, hunched sneaking posture, facing right.
+Style/medium: fantasy pixel art, strong readable silhouette, clear pixel clusters, limited palette, selective dark outline, nearest-neighbor friendly.
+Composition/framing: full body centered in a 256x256 transparent PNG, simple side/three-quarter battle view for horizontal combat, feet aligned near Y=236, at least 16 transparent pixels of margin, no part of feet, ears, fingers, hood or dagger touching the image edge.
+Constraints: real transparent alpha background, no baked checkerboard, no black/white/colored background, no text, no UI, no watermark, no extra characters, no motion blur, no smooth gradients, no realistic painting, no 3D look, no copied IP.

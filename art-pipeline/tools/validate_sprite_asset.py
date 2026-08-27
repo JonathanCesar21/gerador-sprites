@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from PIL import Image
+
+
+@dataclass(frozen=True)
+class FrameReport:
+    index: int
+    bbox: tuple[int, int, int, int] | None
+    opaque_pixels: int
+    edge_fringe_candidates: int
+    min_margin: int | None
+    feet_y: int | None
+    feet_delta: int | None
+    touches_edge: bool
+    pass_margin: bool
+    pass_feet_y: bool
+    warnings: list[str]
+
+
+def is_light_neutral_pixel(pixel: tuple[int, int, int, int], threshold: int, lightness: int, chroma: int) -> bool:
+    r, g, b, a = pixel
+    return a > threshold and max(r, g, b) - min(r, g, b) <= chroma and (r + g + b) / 3 >= lightness
+
+
+def has_transparent_neighbor(frame: Image.Image, x: int, y: int, radius: int, threshold: int) -> bool:
+    pixels = frame.load()
+    width, height = frame.size
+    for ny in range(max(0, y - radius), min(height, y + radius + 1)):
+        for nx in range(max(0, x - radius), min(width, x + radius + 1)):
+            if nx == x and ny == y:
+                continue
+            if pixels[nx, ny][3] <= threshold:
+                return True
+    return False
+
+
+def count_edge_fringe_candidates(
+    frame: Image.Image,
+    threshold: int,
+    lightness: int,
+    chroma: int,
+    radius: int,
+) -> int:
+    pixels = frame.load()
+    width, height = frame.size
+    total = 0
+    for y in range(height):
+        for x in range(width):
+            if is_light_neutral_pixel(pixels[x, y], threshold, lightness, chroma):
+                if has_transparent_neighbor(frame, x, y, radius, threshold):
+                    total += 1
+    return total
+
+
+def parse_size(value: str) -> tuple[int, int]:
+    parts = value.lower().split("x", 1)
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError("Use WIDTHxHEIGHT, for example 256x256.")
+    try:
+        width = int(parts[0])
+        height = int(parts[1])
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Frame size must contain integers.") from exc
+    if width <= 0 or height <= 0:
+        raise argparse.ArgumentTypeError("Frame size must be positive.")
+    return width, height
+
+
+def alpha_bbox(frame: Image.Image, threshold: int) -> tuple[int, int, int, int] | None:
+    alpha = frame.getchannel("A")
+    mask = alpha.point(lambda value: 255 if value > threshold else 0)
+    return mask.getbbox()
+
+
+def count_opaque(frame: Image.Image, threshold: int) -> int:
+    alpha = frame.getchannel("A")
+    data = alpha.get_flattened_data() if hasattr(alpha, "get_flattened_data") else alpha.getdata()
+    return sum(1 for value in data if value > threshold)
+
+
+def split_frames(image: Image.Image, frame_size: tuple[int, int]) -> list[Image.Image]:
+    frame_w, frame_h = frame_size
+    width, height = image.size
+    frames: list[Image.Image] = []
+    for top in range(0, height, frame_h):
+        for left in range(0, width, frame_w):
+            frames.append(image.crop((left, top, left + frame_w, top + frame_h)))
+    return frames
+
+
+def frame_report(
+    frame: Image.Image,
+    index: int,
+    alpha_threshold: int,
+    min_margin: int,
+    expected_feet_y: int,
+    feet_tolerance: int,
+    fringe_lightness: int,
+    fringe_chroma: int,
+    fringe_radius: int,
+    max_edge_fringe_candidates: int,
+) -> FrameReport:
+    bbox = alpha_bbox(frame, alpha_threshold)
+    opaque_pixels = count_opaque(frame, alpha_threshold)
+    warnings: list[str] = []
+
+    if bbox is None:
+        return FrameReport(
+            index=index,
+            bbox=None,
+            opaque_pixels=0,
+            edge_fringe_candidates=0,
+            min_margin=None,
+            feet_y=None,
+            feet_delta=None,
+            touches_edge=False,
+            pass_margin=False,
+            pass_feet_y=False,
+            warnings=["empty frame"],
+        )
+
+    left, top, right, bottom = bbox
+    width, height = frame.size
+    margins = [left, top, width - right, height - bottom]
+    actual_min_margin = min(margins)
+    feet_y = bottom - 1
+    feet_delta = abs(feet_y - expected_feet_y)
+    edge_fringe_candidates = count_edge_fringe_candidates(
+        frame,
+        threshold=alpha_threshold,
+        lightness=fringe_lightness,
+        chroma=fringe_chroma,
+        radius=fringe_radius,
+    )
+    touches_edge = left <= 0 or top <= 0 or right >= width or bottom >= height
+    pass_margin = actual_min_margin >= min_margin
+    pass_feet_y = feet_delta <= feet_tolerance
+
+    if touches_edge:
+        warnings.append("opaque pixels touch frame edge")
+    if not pass_margin:
+        warnings.append(f"minimum transparent margin below {min_margin}px")
+    if not pass_feet_y:
+        warnings.append(f"feet baseline differs from expected Y={expected_feet_y} by {feet_delta}px")
+    if edge_fringe_candidates > max_edge_fringe_candidates:
+        warnings.append(f"possible light matte fringe: {edge_fringe_candidates} edge pixels")
+
+    return FrameReport(
+        index=index,
+        bbox=bbox,
+        opaque_pixels=opaque_pixels,
+        edge_fringe_candidates=edge_fringe_candidates,
+        min_margin=actual_min_margin,
+        feet_y=feet_y,
+        feet_delta=feet_delta,
+        touches_edge=touches_edge,
+        pass_margin=pass_margin,
+        pass_feet_y=pass_feet_y,
+        warnings=warnings,
+    )
+
+
+def image_has_transparent_corners(image: Image.Image, alpha_threshold: int) -> bool:
+    width, height = image.size
+    corners = [
+        image.getpixel((0, 0))[3],
+        image.getpixel((width - 1, 0))[3],
+        image.getpixel((0, height - 1))[3],
+        image.getpixel((width - 1, height - 1))[3],
+    ]
+    return all(value <= alpha_threshold for value in corners)
+
+
+def likely_checkerboard_background(image: Image.Image, alpha_threshold: int) -> bool:
+    if image.mode != "RGBA":
+        return False
+
+    width, height = image.size
+    sample_points = []
+    step_x = max(1, width // 16)
+    step_y = max(1, height // 16)
+    for y in range(0, height, step_y):
+        for x in range(0, width, step_x):
+            r, g, b, a = image.getpixel((x, y))
+            if a > alpha_threshold:
+                sample_points.append((r, g, b))
+
+    if len(sample_points) < 24:
+        return False
+
+    common = {}
+    for rgb in sample_points:
+        common[rgb] = common.get(rgb, 0) + 1
+    top = sorted(common.values(), reverse=True)[:2]
+    return len(top) == 2 and sum(top) / len(sample_points) > 0.65
+
+
+def save_contact_sheet(frames: list[Image.Image], output: Path) -> None:
+    frame_w, frame_h = frames[0].size
+    sheet = Image.new("RGBA", (frame_w * len(frames), frame_h), (0, 0, 0, 0))
+    for index, frame in enumerate(frames):
+        sheet.alpha_composite(frame, (frame_w * index, 0))
+    sheet.save(output)
+
+
+def save_upscaled_preview(image: Image.Image, output: Path, scale: int) -> None:
+    width, height = image.size
+    image.resize((width * scale, height * scale), Image.Resampling.NEAREST).save(output)
+
+
+def save_runtime_sheet(frames: list[Image.Image], output: Path, runtime_size: tuple[int, int]) -> None:
+    resized = [frame.resize(runtime_size, Image.Resampling.NEAREST) for frame in frames]
+    frame_w, frame_h = runtime_size
+    sheet = Image.new("RGBA", (frame_w * len(resized), frame_h), (0, 0, 0, 0))
+    for index, frame in enumerate(resized):
+        sheet.alpha_composite(frame, (frame_w * index, 0))
+    sheet.save(output)
+
+
+def save_animated_preview(frames: list[Image.Image], output: Path, scale: int, fps: int) -> None:
+    duration_ms = max(1, round(1000 / fps))
+    resized = [
+        frame.resize((frame.width * scale, frame.height * scale), Image.Resampling.NEAREST)
+        for frame in frames
+    ]
+    resized[0].save(
+        output,
+        save_all=True,
+        append_images=resized[1:],
+        duration=duration_ms,
+        loop=0,
+        disposal=2,
+        transparency=0,
+    )
+
+
+def asdict_reports(reports: Iterable[FrameReport]) -> list[dict]:
+    return [
+        {
+            "index": report.index,
+            "bbox": report.bbox,
+            "opaquePixels": report.opaque_pixels,
+            "edgeFringeCandidates": report.edge_fringe_candidates,
+            "minMargin": report.min_margin,
+            "feetY": report.feet_y,
+            "feetDelta": report.feet_delta,
+            "touchesEdge": report.touches_edge,
+            "passMargin": report.pass_margin,
+            "passFeetY": report.pass_feet_y,
+            "warnings": report.warnings,
+        }
+        for report in reports
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate Dream Path RPG sprite PNG assets.")
+    parser.add_argument("--input", required=True, type=Path)
+    parser.add_argument("--entity", required=True)
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--frame-size", default="256x256", type=parse_size)
+    parser.add_argument("--runtime-size", default="128x128", type=parse_size)
+    parser.add_argument("--expected-feet-y", default=236, type=int)
+    parser.add_argument("--feet-tolerance", default=8, type=int)
+    parser.add_argument("--min-margin", default=16, type=int)
+    parser.add_argument("--alpha-threshold", default=8, type=int)
+    parser.add_argument("--preview-scale", default=4, type=int)
+    parser.add_argument("--fps", default=8, type=int)
+    parser.add_argument("--fringe-lightness", default=150, type=int)
+    parser.add_argument("--fringe-chroma", default=28, type=int)
+    parser.add_argument("--fringe-radius", default=2, type=int)
+    parser.add_argument("--max-edge-fringe-candidates", default=96, type=int)
+    parser.add_argument("--output-dir", default=Path("art-pipeline/previews"), type=Path)
+    args = parser.parse_args()
+
+    image_path = args.input
+    output_dir = args.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    image = Image.open(image_path)
+    source_mode = image.mode
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
+
+    width, height = image.size
+    frame_w, frame_h = args.frame_size
+    warnings: list[str] = []
+    failures: list[str] = []
+
+    if width % frame_w != 0 or height % frame_h != 0:
+        failures.append(f"image dimensions {width}x{height} are not multiples of frame size {frame_w}x{frame_h}")
+
+    if source_mode != "RGBA":
+        failures.append(f"image mode is {source_mode}; expected RGBA with real alpha")
+
+    if not image_has_transparent_corners(image, args.alpha_threshold):
+        failures.append("one or more image corners are not transparent")
+
+    if likely_checkerboard_background(image, args.alpha_threshold):
+        failures.append("possible baked checkerboard or opaque background detected")
+
+    frames: list[Image.Image] = []
+    reports: list[FrameReport] = []
+    if not failures or width % frame_w == 0 and height % frame_h == 0:
+        frames = split_frames(image, args.frame_size)
+        reports = [
+            frame_report(
+                frame=frame,
+                index=index,
+                alpha_threshold=args.alpha_threshold,
+                min_margin=args.min_margin,
+                expected_feet_y=args.expected_feet_y,
+                feet_tolerance=args.feet_tolerance,
+                fringe_lightness=args.fringe_lightness,
+                fringe_chroma=args.fringe_chroma,
+                fringe_radius=args.fringe_radius,
+                max_edge_fringe_candidates=args.max_edge_fringe_candidates,
+            )
+            for index, frame in enumerate(frames)
+        ]
+
+        for report in reports:
+            if report.touches_edge:
+                failures.append(f"frame {report.index}: opaque pixels touch frame edge")
+            if not report.pass_margin:
+                failures.append(f"frame {report.index}: transparent margin below {args.min_margin}px")
+            if not report.pass_feet_y:
+                failures.append(f"frame {report.index}: feet baseline outside tolerance")
+            warnings.extend(f"frame {report.index}: {warning}" for warning in report.warnings)
+
+        non_empty = [report for report in reports if report.bbox is not None]
+        if non_empty:
+            widths = [report.bbox[2] - report.bbox[0] for report in non_empty if report.bbox]
+            heights = [report.bbox[3] - report.bbox[1] for report in non_empty if report.bbox]
+            if max(widths) - min(widths) > frame_w * 0.2:
+                warnings.append("frame bounding boxes vary by more than 20% in width")
+            if max(heights) - min(heights) > frame_h * 0.2:
+                warnings.append("frame bounding boxes vary by more than 20% in height")
+
+    stem = f"{args.entity}-{args.state}"
+    contact_path = output_dir / f"{stem}-contact.png"
+    preview_path = output_dir / f"{stem}-preview-{args.preview_scale}x.png"
+    animated_path = output_dir / f"{stem}-preview.gif"
+    animated_upscaled_path = output_dir / f"{stem}-preview-{args.preview_scale}x.gif"
+    runtime_path = output_dir / f"{stem}-runtime-sheet.png"
+    report_path = output_dir / f"{stem}-validation.json"
+
+    if frames:
+        save_contact_sheet(frames, contact_path)
+        save_upscaled_preview(Image.open(contact_path).convert("RGBA"), preview_path, args.preview_scale)
+        save_animated_preview(frames, animated_path, scale=1, fps=args.fps)
+        save_animated_preview(frames, animated_upscaled_path, scale=args.preview_scale, fps=args.fps)
+        save_runtime_sheet(frames, runtime_path, args.runtime_size)
+
+    report = {
+        "entity": args.entity,
+        "state": args.state,
+        "input": str(image_path.as_posix()),
+        "sourceMode": source_mode,
+        "imageSize": [width, height],
+        "frameSize": [frame_w, frame_h],
+        "runtimeSize": list(args.runtime_size),
+        "frameCount": len(frames),
+        "pass": not failures,
+        "failures": failures,
+        "warnings": sorted(set(warnings)),
+        "manualChecksRequired": [
+            "visual identity approval",
+            "no duplicated limbs",
+            "no clothing, weapon or anatomy drift",
+            "facing direction",
+            "palette consistency against canonical reference",
+            "animation readability in game context",
+        ],
+        "outputs": {
+            "contactSheet": str(contact_path.as_posix()) if frames else None,
+            "preview": str(preview_path.as_posix()) if frames else None,
+            "animatedPreview": str(animated_path.as_posix()) if frames else None,
+            "animatedPreviewUpscaled": str(animated_upscaled_path.as_posix()) if frames else None,
+            "runtimeSheet": str(runtime_path.as_posix()) if frames else None,
+            "report": str(report_path.as_posix()),
+        },
+        "frames": asdict_reports(reports),
+    }
+
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["pass"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
