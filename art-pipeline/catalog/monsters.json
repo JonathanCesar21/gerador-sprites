@@ -1,7 +1,12 @@
 {
   "schemaVersion": 1,
-  "exportedFrom": "data/sprite-pipeline.sqlite",
-  "exportedAt": "2026-08-27T19:03:52.213Z",
+  "exportedFrom": "supabase",
+  "exportedAt": "2026-08-28T02:14:25.258Z",
+  "supabase": {
+    "url": "https://nyegxsgjlntjswelurmz.supabase.co",
+    "bucket": "sprite-pipeline",
+    "storagePublic": false
+  },
   "monsters": [
     {
       "id": "aranha-da-cripta",
@@ -18,10 +23,104 @@
       "outfit": "carapaca roxo-escura com detalhes acidos, sem roupa",
       "weapon": "presas, patas dianteiras e veneno",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -32,18 +131,24 @@
           "notes": ""
         },
         "concept": {
-          "path": null,
-          "status": "planned",
+          "path": ".cache/supabase/generated/aranha-da-cripta/concept/job-5.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/aranha-da-cripta/concept/job-5.png",
+          "publicUrl": null,
+          "status": "technical_pass_pending_visual_approval",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 1,
+          "fps": 1,
+          "validationReport": "previews/aranha-da-cripta/concept/job-5/.cache/supabase/previews/5/aranha-da-cripta-concept-validation.json",
+          "contactSheet": "previews/aranha-da-cripta/concept/job-5/.cache/supabase/previews/5/aranha-da-cripta-concept-contact.png",
+          "animatedPreview": "previews/aranha-da-cripta/concept/job-5/.cache/supabase/previews/5/aranha-da-cripta-concept-preview-4x.gif",
+          "notes": "Generated by Supabase job 5."
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -55,6 +160,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -66,6 +174,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -77,6 +188,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -105,10 +219,104 @@
       "outfit": "carapaca escura com marcas douradas e teias presas ao corpo",
       "weapon": "presas, patas dianteiras e veneno",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -120,6 +328,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -131,6 +342,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -142,6 +356,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -153,6 +370,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -164,6 +384,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -192,10 +415,104 @@
       "outfit": "musgo, folhas, couro gasto e ornamentos de ruina",
       "weapon": "clava feita de tronco",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -207,6 +524,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -218,6 +538,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -229,6 +552,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -240,6 +566,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -251,6 +580,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -284,11 +616,14 @@
       "silhouette": "small agile goblin, slim body, large pointed ears, hunched sneaking posture, right-hand dagger",
       "outfit": "brown leather hood, simple torn leather clothes, belt, small pouches and cloth wraps",
       "weapon": "short dagger in right hand",
-      "canonicalReference": null,
+      "canonicalReference": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
       "auxiliaryReferences": [
         {
           "title": "conversation-image-2026-08-27",
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "kind": "identity reference",
           "priority": "identity",
           "classification": [
@@ -298,12 +633,15 @@
             "proportion reference",
             "framing reference"
           ],
-          "active": true,
+          "active": false,
           "notes": "User-provided goblin assassin example image. Use only as visual identity guidance; do not copy the exact art."
         },
         {
           "title": "Goblin Assassino - idle",
           "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
           "kind": "style reference",
           "priority": "auxiliary",
           "classification": [
@@ -314,23 +652,101 @@
             "animation reference"
           ],
           "active": true,
-          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status technical_pass_pending_visual_approval. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
         }
       ],
       "states": {
         "attack": {
-          "path": null,
-          "status": "blocked_until_idle_approved",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 6,
+          "fps": 12,
+          "validationReport": "previews/goblin-assassin/attack/asset-6/.cache/supabase/approval/6/goblin-assassin-attack-validation.json",
+          "contactSheet": "previews/goblin-assassin/attack/asset-6/.cache/supabase/approval/6/goblin-assassin-attack-contact.png",
+          "animatedPreview": "previews/goblin-assassin/attack/asset-6/.cache/supabase/approval/6/goblin-assassin-attack-preview-4x.gif",
+          "notes": "Generated by Supabase job 2."
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "reference_received",
           "version": 1,
           "frames": null,
@@ -341,138 +757,63 @@
           "notes": ""
         },
         "death": {
-          "path": null,
-          "status": "blocked_until_idle_approved",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 6,
+          "fps": 10,
+          "validationReport": "previews/goblin-assassin/death/asset-8/.cache/supabase/approval/8/goblin-assassin-death-validation.json",
+          "contactSheet": "previews/goblin-assassin/death/asset-8/.cache/supabase/approval/8/goblin-assassin-death-contact.png",
+          "animatedPreview": "previews/goblin-assassin/death/asset-8/.cache/supabase/approval/8/goblin-assassin-death-preview-4x.gif",
+          "notes": "Generated by Supabase job 4."
         },
         "hit": {
-          "path": null,
-          "status": "blocked_until_idle_approved",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 3,
+          "fps": 12,
+          "validationReport": "previews/goblin-assassin/hit/asset-7/.cache/supabase/approval/7/goblin-assassin-hit-validation.json",
+          "contactSheet": "previews/goblin-assassin/hit/asset-7/.cache/supabase/approval/7/goblin-assassin-hit-contact.png",
+          "animatedPreview": "previews/goblin-assassin/hit/asset-7/.cache/supabase/approval/7/goblin-assassin-hit-preview-4x.gif",
+          "notes": "Generated by Supabase job 3."
         },
         "idle": {
           "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
-          "status": "technical_pass_pending_visual_approval",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
           "frames": 4,
           "fps": 8,
           "validationReport": "art-pipeline/previews/goblin-assassin-idle-validation.json",
           "contactSheet": "art-pipeline/previews/goblin-assassin-idle-contact.png",
-          "animatedPreview": "art-pipeline/previews/goblin-assassin-idle-preview.gif",
+          "animatedPreview": "art-pipeline/previews/goblin-assassin-idle-preview-4x.gif",
           "notes": "Generated as a draft from the user-provided reference. Frames 1 and 3 use a minimal 1px bob from the base frame."
         },
         "run": {
-          "path": null,
-          "status": "blocked_until_idle_approved",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 6,
+          "fps": 12,
+          "validationReport": "previews/goblin-assassin/run/asset-5/.cache/supabase/approval/5/goblin-assassin-run-validation.json",
+          "contactSheet": "previews/goblin-assassin/run/asset-5/.cache/supabase/approval/5/goblin-assassin-run-contact.png",
+          "animatedPreview": "previews/goblin-assassin/run/asset-5/.cache/supabase/approval/5/goblin-assassin-run-preview-4x.gif",
+          "notes": "Generated by Supabase job 1."
         }
       },
-      "approvalStatus": "idle_technical_pass_pending_human_approval",
-      "version": 1
-    },
-    {
-      "id": "goblin-assassino",
-      "displayName": "Goblin Assassino",
-      "family": "goblins",
-      "role": "melee",
-      "tier": "common",
-      "firstStage": 1,
-      "facing": "right",
-      "masterFrame": "256x256",
-      "runtimeFrame": "128x128",
-      "palette": {},
-      "silhouette": "goblin pequeno e agil, corpo magro, orelhas grandes, postura inclinada",
-      "outfit": "capuz de couro marrom, roupas simples rasgadas, bolsas pequenas e faixas",
-      "weapon": "adaga curta na mao direita",
-      "canonicalReference": null,
-      "auxiliaryReferences": [],
-      "states": {
-        "attack": {
-          "path": null,
-          "status": "blocked_until_concept",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        },
-        "concept": {
-          "path": null,
-          "status": "planned",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        },
-        "death": {
-          "path": null,
-          "status": "blocked_until_concept",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        },
-        "hit": {
-          "path": null,
-          "status": "blocked_until_concept",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        },
-        "idle": {
-          "path": null,
-          "status": "blocked_until_concept",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        },
-        "run": {
-          "path": null,
-          "status": "blocked_until_concept",
-          "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
-        }
-      },
-      "approvalStatus": "planned",
+      "approvalStatus": "complete",
       "version": 1
     },
     {
@@ -490,10 +831,104 @@
       "outfit": "couro leve, faixa na cabeca, protecoes simples nos bracos",
       "weapon": "lanca comprida de madeira com ponta de metal",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -504,18 +939,24 @@
           "notes": ""
         },
         "concept": {
-          "path": null,
-          "status": "planned",
+          "path": ".cache/supabase/generated/goblin-lanceiro/concept/job-6.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-lanceiro/concept/job-6.png",
+          "publicUrl": null,
+          "status": "approved",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 1,
+          "fps": 1,
+          "validationReport": "previews/goblin-lanceiro/concept/asset-10/.cache/supabase/approval/10/goblin-lanceiro-concept-validation.json",
+          "contactSheet": "previews/goblin-lanceiro/concept/asset-10/.cache/supabase/approval/10/goblin-lanceiro-concept-contact.png",
+          "animatedPreview": "previews/goblin-lanceiro/concept/asset-10/.cache/supabase/approval/10/goblin-lanceiro-concept-preview-4x.gif",
+          "notes": "Generated by Supabase job 6."
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -527,6 +968,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -537,18 +981,24 @@
           "notes": ""
         },
         "idle": {
-          "path": null,
-          "status": "blocked_until_concept",
+          "path": ".cache/supabase/generated/goblin-lanceiro/idle/job-7.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-lanceiro/idle/job-7.png",
+          "publicUrl": null,
+          "status": "technical_pass_pending_visual_approval",
           "version": 1,
-          "frames": null,
-          "fps": null,
-          "validationReport": null,
-          "contactSheet": null,
-          "animatedPreview": null,
-          "notes": ""
+          "frames": 4,
+          "fps": 8,
+          "validationReport": "previews/goblin-lanceiro/idle/job-7/.cache/supabase/previews/7/goblin-lanceiro-idle-validation.json",
+          "contactSheet": "previews/goblin-lanceiro/idle/job-7/.cache/supabase/previews/7/goblin-lanceiro-idle-contact.png",
+          "animatedPreview": "previews/goblin-lanceiro/idle/job-7/.cache/supabase/previews/7/goblin-lanceiro-idle-preview-4x.gif",
+          "notes": "Generated by Supabase job 7."
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -559,7 +1009,7 @@
           "notes": ""
         }
       },
-      "approvalStatus": "planned",
+      "approvalStatus": "concept_approved",
       "version": 1
     },
     {
@@ -577,10 +1027,104 @@
       "outfit": "armadura de couro reforcada, ombreira e faixa vermelha",
       "weapon": "clava grande com espinhos",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -592,6 +1136,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -603,6 +1150,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -614,6 +1164,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -625,6 +1178,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -636,6 +1192,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -664,10 +1223,104 @@
       "outfit": "armadura de couro escuro, ombreiras metalicas e trofeus",
       "weapon": "machado pesado de duas maos",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -679,6 +1332,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -690,6 +1346,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -701,6 +1360,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -712,6 +1374,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -723,6 +1388,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -751,10 +1419,104 @@
       "outfit": "restos de armadura enferrujada e faixas de couro",
       "weapon": "espada curta e escudo gasto",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -766,6 +1528,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -777,6 +1542,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -788,6 +1556,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -799,6 +1570,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -810,6 +1584,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -838,10 +1615,104 @@
       "outfit": "placas de metal velho, manto escuro e marcas de batalha",
       "weapon": "escudo pesado e maca de guerra",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -853,6 +1724,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -864,6 +1738,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -875,6 +1752,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -886,6 +1766,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -897,6 +1780,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -925,10 +1811,104 @@
       "outfit": "armadura antiga de pedra e metal, manto rasgado e runas apagadas",
       "weapon": "escudo monumental e espada larga",
       "canonicalReference": null,
-      "auxiliaryReferences": [],
+      "auxiliaryReferences": [
+        {
+          "title": "Goblin Assassino - idle",
+          "path": "art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/art-pipeline/sources/monsters/goblins/goblin-assassin/idle-v1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado idle, asset #1, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - attack",
+          "path": ".cache/supabase/generated/goblin-assassin/attack/job-2.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/attack/job-2.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado attack, asset #6, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - death",
+          "path": ".cache/supabase/generated/goblin-assassin/death/job-4.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/death/job-4.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado death, asset #8, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - hit",
+          "path": ".cache/supabase/generated/goblin-assassin/hit/job-3.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/hit/job-3.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado hit, asset #7, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        },
+        {
+          "title": "Goblin Assassino - run",
+          "path": ".cache/supabase/generated/goblin-assassin/run/job-1.png",
+          "storageBucket": "sprite-pipeline",
+          "storagePath": "assets/goblin-assassin/run/job-1.png",
+          "publicUrl": null,
+          "kind": "style reference",
+          "priority": "auxiliary",
+          "classification": [
+            "style reference",
+            "palette reference",
+            "proportion reference",
+            "framing reference",
+            "animation reference"
+          ],
+          "active": true,
+          "notes": "Referencia global criada a partir do personagem Goblin Assassino (goblin-assassin), estado run, asset #5, status approved. Usar para estilo/paleta/proporcao; nao usar como identidade de outros personagens."
+        }
+      ],
       "states": {
         "attack": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -940,6 +1920,9 @@
         },
         "concept": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "planned",
           "version": 1,
           "frames": null,
@@ -951,6 +1934,9 @@
         },
         "death": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -962,6 +1948,9 @@
         },
         "hit": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -973,6 +1962,9 @@
         },
         "idle": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,
@@ -984,6 +1976,9 @@
         },
         "run": {
           "path": null,
+          "storageBucket": null,
+          "storagePath": null,
+          "publicUrl": null,
           "status": "blocked_until_concept",
           "version": 1,
           "frames": null,

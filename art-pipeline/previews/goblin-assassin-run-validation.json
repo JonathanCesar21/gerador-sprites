@@ -1,0 +1,58 @@
+{
+  "entity": "goblin-assassin",
+  "state": "run",
+  "input": "art-pipeline/sources/monsters/goblins/goblin-assassin/run-job-2.png",
+  "sourceMode": "RGBA",
+  "imageSize": [
+    256,
+    256
+  ],
+  "frameSize": [
+    256,
+    256
+  ],
+  "runtimeSize": [
+    128,
+    128
+  ],
+  "frameCount": 1,
+  "pass": true,
+  "failures": [],
+  "warnings": [],
+  "manualChecksRequired": [
+    "visual identity approval",
+    "no duplicated limbs",
+    "no clothing, weapon or anatomy drift",
+    "facing direction",
+    "palette consistency against canonical reference",
+    "animation readability in game context"
+  ],
+  "outputs": {
+    "contactSheet": "art-pipeline/previews/goblin-assassin-run-contact.png",
+    "preview": "art-pipeline/previews/goblin-assassin-run-preview-4x.png",
+    "animatedPreview": "art-pipeline/previews/goblin-assassin-run-preview.gif",
+    "animatedPreviewUpscaled": "art-pipeline/previews/goblin-assassin-run-preview-4x.gif",
+    "runtimeSheet": "art-pipeline/previews/goblin-assassin-run-runtime-sheet.png",
+    "report": "art-pipeline/previews/goblin-assassin-run-validation.json"
+  },
+  "frames": [
+    {
+      "index": 0,
+      "bbox": [
+        16,
+        17,
+        240,
+        237
+      ],
+      "opaquePixels": 16823,
+      "edgeFringeCandidates": 77,
+      "minMargin": 16,
+      "feetY": 236,
+      "feetDelta": 0,
+      "touchesEdge": false,
+      "passMargin": true,
+      "passFeetY": true,
+      "warnings": []
+    }
+  ]
+}

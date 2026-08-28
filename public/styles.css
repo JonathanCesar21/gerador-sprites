@@ -206,6 +206,10 @@ textarea {
   color: #10130e;
   background: var(--accent);
   font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 .button.secondary {
@@ -415,6 +419,7 @@ tr:hover td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 7px;
   text-decoration: none;
 }
 
@@ -433,6 +438,11 @@ tr:hover td {
   color: #f2b3a9;
   border-color: #754239;
   background: #201615;
+}
+
+.small-button:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
 
 .path {
@@ -474,8 +484,8 @@ tr:hover td {
   display: grid;
   align-content: start;
   gap: 8px;
-  min-height: 330px;
-  max-height: 430px;
+  min-height: 260px;
+  max-height: 380px;
   overflow: auto;
   padding: 12px;
 }
@@ -506,6 +516,95 @@ tr:hover td {
   gap: 10px;
 }
 
+.spinner {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 999px;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.generation-banner {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #7c6332;
+  border-radius: 8px;
+  background: rgba(198, 164, 92, 0.14);
+  color: #ffe0a0;
+  font-size: 13px;
+}
+
+.generation-banner strong {
+  color: var(--text);
+}
+
+.operation-banner {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #4a7d50;
+  border-radius: 8px;
+  background: rgba(114, 191, 123, 0.12);
+  color: #c6f4c9;
+  font-size: 13px;
+}
+
+.operation-banner strong {
+  color: var(--text);
+}
+
+.job-list {
+  display: grid;
+  gap: 6px;
+  padding: 0 12px 12px;
+}
+
+.job-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #181814;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.job-row > span:nth-child(3) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-row .path,
+.job-error {
+  grid-column: 1 / -1;
+}
+
+.job-error {
+  color: #f6b5ad;
+}
+
+.target-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .inline-controls {
   display: flex;
   align-items: center;
@@ -528,6 +627,10 @@ tr:hover td {
   border: 1px solid #755f35;
   border-radius: 8px;
   font-size: 13px;
+}
+
+.action-notice {
+  margin: 12px 14px 0;
 }
 
 .muted {

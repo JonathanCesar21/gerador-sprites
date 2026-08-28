@@ -51,6 +51,51 @@ const SCANNED_REFERENCE_DIRS = [
   "src/assets",
   "art-pipeline/references",
 ];
+const STATE_ORDER = ["concept", "idle", "run", "attack", "hit", "death"];
+const STATE_SPECS = {
+  concept: {
+    frames: 1,
+    fps: 1,
+    grid: "1x1",
+    sourceState: null,
+    description: "single full-body identity concept pose",
+  },
+  idle: {
+    frames: 4,
+    fps: 8,
+    grid: "2x2",
+    sourceState: "concept",
+    description: "subtle breathing idle loop",
+  },
+  run: {
+    frames: 6,
+    fps: 12,
+    grid: "3x2",
+    sourceState: "idle",
+    description: "short agile side-view run cycle",
+  },
+  attack: {
+    frames: 6,
+    fps: 12,
+    grid: "3x2",
+    sourceState: "idle",
+    description: "clear weapon attack anticipation, strike and recovery",
+  },
+  hit: {
+    frames: 3,
+    fps: 12,
+    grid: "3x1",
+    sourceState: "idle",
+    description: "quick readable damage reaction",
+  },
+  death: {
+    frames: 6,
+    fps: 10,
+    grid: "3x2",
+    sourceState: "idle",
+    description: "collapse animation ending in a static defeated pose",
+  },
+};
 
 mkdirSync(join(ROOT, "data"), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
@@ -564,13 +609,135 @@ function scanReferences() {
   }
 }
 
+function stateSpec(stateName) {
+  const spec = STATE_SPECS[stateName];
+  if (!spec) {
+    throw Object.assign(new Error(`Estado desconhecido: ${stateName}`), { statusCode: 400 });
+  }
+  return spec;
+}
+
+function stateStatusMap(states) {
+  return Object.fromEntries(states.map((item) => [item.state, item.status]));
+}
+
+function nextActionFromStates(states) {
+  const statuses = stateStatusMap(states);
+  for (const stateName of STATE_ORDER) {
+    if (stateName === "concept" && statuses.idle === "approved") continue;
+    const status = statuses[stateName] || "planned";
+    if (status === "approved") continue;
+    if (status === "technical_pass_pending_visual_approval") return `Aprovar ${stateName}`;
+    if (status === "validation_failed") return `Corrigir ${stateName}`;
+    if (status.startsWith("blocked")) {
+      const sourceState = stateSpec(stateName).sourceState;
+      return sourceState ? `Aguardar ${sourceState}` : `Criar ${stateName}`;
+    }
+    return `Criar ${stateName}`;
+  }
+  return "Enviar para referencias";
+}
+
+function approvalStatusFromStates(states) {
+  const statuses = stateStatusMap(states);
+  const completeStates = ["idle", "run", "attack", "hit", "death"];
+  if (completeStates.every((stateName) => statuses[stateName] === "approved")) return "complete";
+  if (statuses.idle === "approved") return "in_production";
+  if (statuses.concept === "approved") return "concept_approved";
+  return "planned";
+}
+
 function nextActionForStatus(status) {
-  if (!status) return "Criar conceito";
-  if (status.includes("idle_technical_pass")) return "Aprovar idle";
+  if (!status || status === "planned") return "Criar conceito";
+  if (status === "complete") return "Enviar para referencias";
+  if (status === "concept_approved") return "Criar idle";
+  if (status === "idle_approved" || status === "in_production") return "Continuar estados pendentes";
   if (status.includes("approved")) return "Criar proximo estado";
-  if (status.includes("blocked")) return "Aguardar idle";
+  if (status.includes("blocked")) return "Aguardar dependencia";
   if (status.includes("pending")) return "Revisar";
   return "Continuar producao";
+}
+
+function defaultInstructionForState(character, stateName) {
+  const spec = stateSpec(stateName);
+  const layout = spec.frames === 1
+    ? "one single 256x256 full-body sprite frame"
+    : `${spec.frames} animation frames arranged in a ${spec.grid} grid, row-major order, one full-body frame per cell`;
+  return [
+    `Create the ${stateName} asset for ${character.displayName}.`,
+    `Output ${layout}.`,
+    `Animation goal: ${spec.description}.`,
+    `Character silhouette: ${character.silhouette || "use the catalog silhouette"}.`,
+    `Outfit: ${character.outfit || "use the catalog outfit"}.`,
+    `Weapon: ${character.weapon || "use the catalog weapon"}.`,
+    "Keep the same facing, anatomy, palette family, outline weight, feet baseline and apparent scale across every frame.",
+    "Do not add labels, frame numbers, separators, shadows, UI, background, watermark or extra characters.",
+  ].join("\n");
+}
+
+function syncCharacterWorkflow(characterId) {
+  const states = db.prepare("SELECT * FROM states WHERE character_id = ? ORDER BY state").all(characterId).map(hydrateState);
+  db.prepare("UPDATE characters SET approval_status=?, next_action=?, updated_at=? WHERE id=?")
+    .run(approvalStatusFromStates(states), nextActionFromStates(states), now(), characterId);
+}
+
+function syncAllCharacterWorkflows() {
+  const characterIds = db.prepare("SELECT id FROM characters").all().map((row) => row.id);
+  for (const characterId of characterIds) {
+    syncCharacterWorkflow(characterId);
+  }
+}
+
+function latestApprovedAsset(characterId, stateName) {
+  const row = db.prepare(`
+    SELECT * FROM assets
+    WHERE character_id = ? AND state = ? AND status = 'approved'
+    ORDER BY updated_at DESC, id DESC
+    LIMIT 1
+  `).get(characterId, stateName);
+  return row ? hydrateAsset(row) : null;
+}
+
+function requiredSourceForState(characterId, stateName) {
+  const sourceState = stateSpec(stateName).sourceState;
+  if (!sourceState) return null;
+  const sourceAsset = latestApprovedAsset(characterId, sourceState);
+  if (!sourceAsset) {
+    throw Object.assign(
+      new Error(`Antes de gerar ${stateName}, aprove o estado ${sourceState}.`),
+      { statusCode: 400 },
+    );
+  }
+  return sourceAsset;
+}
+
+function assetPreviewFields(asset, validation) {
+  return {
+    frameCount: validation.frameCount || asset.frameCount || stateSpec(asset.state).frames,
+    fps: asset.fps || stateSpec(asset.state).fps,
+    validationReport: asset.validationReport || validation.outputs?.report || null,
+    contactSheet: asset.contactSheet || validation.outputs?.contactSheet || null,
+    animatedPreview: asset.animatedPreview || validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
+  };
+}
+
+function syncStateFromAsset(asset, status, validation) {
+  const preview = assetPreviewFields(asset, validation);
+  upsertState(asset.characterId, asset.state, {
+    status,
+    path: asset.path || null,
+    storageBucket: asset.storageBucket || null,
+    storagePath: asset.storagePath || null,
+    publicUrl: asset.publicUrl || null,
+    version: 1,
+    frames: preview.frameCount,
+    fps: preview.fps,
+    validationReport: preview.validationReport,
+    contactSheet: preview.contactSheet,
+    animatedPreview: preview.animatedPreview,
+    notes: asset.notes || "",
+  });
+  syncCharacterWorkflow(asset.characterId);
 }
 
 function getLocalDashboard() {
@@ -898,7 +1065,7 @@ async function upsertStateSupabase(characterId, stateName, state = {}) {
 }
 
 async function ensureInitialStatesSupabase(characterId) {
-  for (const stateName of ["concept", "idle", "run", "attack", "hit", "death"]) {
+  for (const stateName of STATE_ORDER) {
     const result = await supabase
       .from("states")
       .select("character_id,state")
@@ -1139,6 +1306,17 @@ function sendCsv(res, filename, text) {
   res.end(body);
 }
 
+function sendDownload(res, filename, contentType, content) {
+  const safeFilename = String(filename || "download.bin").replace(/["\r\n]/g, "");
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Content-Disposition": `attachment; filename="${safeFilename}"`,
+    "Content-Length": content.length,
+    "Cache-Control": "no-store",
+  });
+  res.end(content);
+}
+
 function mimeType(filePath) {
   const ext = extname(filePath).toLowerCase();
   if (ext === ".html") return "text/html; charset=utf-8";
@@ -1199,7 +1377,7 @@ function createCharacter(body) {
     nextAction: "Criar conceito",
   };
   upsertCharacter(character);
-  for (const state of ["concept", "idle", "run", "attack", "hit", "death"]) {
+  for (const state of STATE_ORDER) {
     upsertState(id, state, {
       status: state === "concept" ? "planned" : "blocked_until_concept",
       version: 1,
@@ -1215,7 +1393,7 @@ function initialStateStatus(state) {
 
 function ensureInitialStates(characterId) {
   const stamp = now();
-  for (const stateName of ["concept", "idle", "run", "attack", "hit", "death"]) {
+  for (const stateName of STATE_ORDER) {
     db.prepare(`
       INSERT OR IGNORE INTO states (character_id, state, status, version, created_at, updated_at)
       VALUES (?, ?, ?, 1, ?, ?)
@@ -1378,6 +1556,328 @@ function importCharactersFromCsv(csvText) {
     skipped,
     rows: imported,
     importedAt: stamp,
+  };
+}
+
+function existingLocalPath(path) {
+  if (!path) return null;
+  try {
+    const full = safeResolve(path);
+    return existsSync(full) && statSync(full).isFile() ? relPath(full) : null;
+  } catch {
+    return null;
+  }
+}
+
+function packageSlug(value, fallback = "character") {
+  return generateIdFromName(value) || String(value || fallback)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80)
+    || fallback;
+}
+
+function storageCachePath(characterId, storagePath) {
+  const clean = String(storagePath || "file")
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((part) => part && part !== "." && part !== "..")
+    .map((part) => part.replace(/[^a-zA-Z0-9._-]/g, "_"))
+    .join("/");
+  return join(".cache", "exports", packageSlug(characterId), "storage", clean || "file");
+}
+
+async function resolveLocalExportResource({ localPath }) {
+  return existingLocalPath(localPath);
+}
+
+async function resolveSupabaseExportResource(characterId, { localPath, storageBucket, storagePath }) {
+  const fallback = existingLocalPath(localPath);
+  if (!storagePath) return fallback;
+  try {
+    return await downloadStorageFile(
+      storageBucket || SUPABASE_BUCKET,
+      storagePath,
+      storageCachePath(characterId, storagePath),
+    );
+  } catch {
+    return fallback;
+  }
+}
+
+function stateAssetFallback(state) {
+  if (!state || !(state.path || state.storagePath)) return null;
+  return {
+    id: null,
+    characterId: state.characterId,
+    state: state.state,
+    path: state.path,
+    storageBucket: state.storageBucket,
+    storagePath: state.storagePath,
+    publicUrl: state.publicUrl,
+    kind: "state",
+    status: state.status,
+    frameCount: state.frames,
+    fps: state.fps,
+    validationReport: state.validationReport,
+    contactSheet: state.contactSheet,
+    animatedPreview: state.animatedPreview,
+    exportPath: null,
+    notes: state.notes,
+  };
+}
+
+async function buildCharacterExportSpecFromRecords({
+  backend,
+  include,
+  character,
+  states,
+  assets,
+  references,
+  resolveResource,
+}) {
+  const statesByName = new Map(states.map((item) => [item.state, item]));
+  const exportStates = [];
+  const missingStates = [];
+
+  for (const stateName of STATE_ORDER) {
+    const spec = stateSpec(stateName);
+    const state = statesByName.get(stateName) || null;
+    const stateAssets = assets.filter((asset) => asset.state === stateName);
+    let selectedAsset = stateAssets.find((asset) => asset.status === "approved") || null;
+    if (!selectedAsset && include === "all") selectedAsset = stateAssets[0] || null;
+    if (!selectedAsset && state?.status === "approved") selectedAsset = stateAssetFallback(state);
+
+    if (!selectedAsset) {
+      missingStates.push({ state: stateName, reason: "sem asset aprovado" });
+      continue;
+    }
+    if (include !== "all" && selectedAsset.status !== "approved" && state?.status !== "approved") {
+      missingStates.push({ state: stateName, reason: `status ${selectedAsset.status || state?.status || "desconhecido"}` });
+      continue;
+    }
+
+    const bucket = selectedAsset.storageBucket || state?.storageBucket || SUPABASE_BUCKET;
+    const masterLocalPath = await resolveResource({
+      localPath: selectedAsset.path || state?.path,
+      storageBucket: bucket,
+      storagePath: selectedAsset.storagePath || state?.storagePath,
+    });
+
+    if (!masterLocalPath) {
+      missingStates.push({ state: stateName, reason: "arquivo principal indisponivel" });
+      continue;
+    }
+
+    const runtimeLocalPath = await resolveResource({
+      localPath: selectedAsset.exportPath,
+      storageBucket: bucket,
+      storagePath: selectedAsset.exportPath,
+    });
+    const contactSheetLocalPath = await resolveResource({
+      localPath: selectedAsset.contactSheet || state?.contactSheet,
+      storageBucket: bucket,
+      storagePath: selectedAsset.contactSheet || state?.contactSheet,
+    });
+    const animatedPreviewLocalPath = await resolveResource({
+      localPath: selectedAsset.animatedPreview || state?.animatedPreview,
+      storageBucket: bucket,
+      storagePath: selectedAsset.animatedPreview || state?.animatedPreview,
+    });
+    const validationReportLocalPath = await resolveResource({
+      localPath: selectedAsset.validationReport || state?.validationReport,
+      storageBucket: bucket,
+      storagePath: selectedAsset.validationReport || state?.validationReport,
+    });
+
+    exportStates.push({
+      state: stateName,
+      status: state?.status || selectedAsset.status,
+      assetId: selectedAsset.id,
+      assetStatus: selectedAsset.status,
+      kind: selectedAsset.kind || "source",
+      expectedFrames: spec.frames,
+      frameCount: Number(selectedAsset.frameCount || state?.frames || spec.frames),
+      fps: Number(selectedAsset.fps || state?.fps || spec.fps),
+      masterFrame: character.masterFrame,
+      runtimeFrame: character.runtimeFrame,
+      sourcePath: selectedAsset.path || state?.path || null,
+      storage: {
+        bucket,
+        storagePath: selectedAsset.storagePath || state?.storagePath || null,
+        exportPath: selectedAsset.exportPath || null,
+        contactSheet: selectedAsset.contactSheet || state?.contactSheet || null,
+        animatedPreview: selectedAsset.animatedPreview || state?.animatedPreview || null,
+        validationReport: selectedAsset.validationReport || state?.validationReport || null,
+      },
+      masterLocalPath,
+      runtimeLocalPath,
+      contactSheetLocalPath,
+      animatedPreviewLocalPath,
+      validationReportLocalPath,
+    });
+  }
+
+  if (!exportStates.length) {
+    throw Object.assign(
+      new Error("Nenhum asset aprovado encontrado para exportar. Aprove ao menos um estado antes de baixar o pacote."),
+      { statusCode: 400 },
+    );
+  }
+
+  const exportReferences = [];
+  for (const reference of references.filter((item) => item.active)) {
+    const localPath = await resolveResource({
+      localPath: reference.path,
+      storageBucket: reference.storageBucket || SUPABASE_BUCKET,
+      storagePath: reference.storagePath,
+    });
+    exportReferences.push({
+      id: reference.id,
+      characterId: reference.characterId,
+      title: reference.title,
+      kind: reference.kind,
+      priority: reference.priority,
+      classification: reference.classification,
+      active: reference.active,
+      sourcePath: reference.path || null,
+      storage: {
+        bucket: reference.storageBucket || SUPABASE_BUCKET,
+        storagePath: reference.storagePath || null,
+      },
+      localPath,
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    exportedAt: now(),
+    backend,
+    include,
+    supabase: backend === "supabase"
+      ? {
+        url: SUPABASE_URL,
+        bucket: SUPABASE_BUCKET,
+        storagePublic: SUPABASE_STORAGE_PUBLIC,
+      }
+      : null,
+    character,
+    states: exportStates,
+    missingStates,
+    references: exportReferences,
+  };
+}
+
+function publicExportManifest(spec) {
+  return {
+    ...spec,
+    package: {
+      zipUrl: `/api/characters/${encodeURIComponent(spec.character.id)}/export.zip${spec.include === "all" ? "?include=all" : ""}`,
+      zipManifest: "manifest.json",
+      statesFolder: "states",
+      referencesFolder: "references",
+    },
+    states: spec.states.map((item) => {
+      const {
+        sourcePath,
+        masterLocalPath,
+        runtimeLocalPath,
+        contactSheetLocalPath,
+        animatedPreviewLocalPath,
+        validationReportLocalPath,
+        ...publicState
+      } = item;
+      return publicState;
+    }),
+    references: spec.references.map((item) => {
+      const { localPath, sourcePath, ...publicReference } = item;
+      return publicReference;
+    }),
+  };
+}
+
+async function buildCharacterExportSpec(characterId, include = "approved") {
+  if (shouldUseSupabase()) {
+    await seedSupabaseFromLocalIfEmpty();
+    const characterRow = assertSupabase(await supabase.from("characters").select("*").eq("id", characterId).maybeSingle());
+    if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+    const states = assertSupabase(await supabase.from("states").select("*").eq("character_id", characterId)).map(hydrateState);
+    const assets = assertSupabase(
+      await supabase.from("assets")
+        .select("*")
+        .eq("character_id", characterId)
+        .order("updated_at", { ascending: false })
+        .order("id", { ascending: false }),
+    ).map(hydrateAsset);
+    const references = assertSupabase(
+      await supabase.from("references_gallery")
+        .select("*")
+        .eq("active", true)
+        .order("priority", { ascending: false })
+        .order("title"),
+    )
+      .map(hydrateReference)
+      .filter((reference) => !reference.characterId || reference.characterId === characterId);
+
+    return buildCharacterExportSpecFromRecords({
+      backend: "supabase",
+      include,
+      character: hydrateCharacter(characterRow),
+      states,
+      assets,
+      references,
+      resolveResource: (resource) => resolveSupabaseExportResource(characterId, resource),
+    });
+  }
+
+  const characterRow = db.prepare("SELECT * FROM characters WHERE id = ?").get(characterId);
+  if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
+  const states = db.prepare("SELECT * FROM states WHERE character_id = ?").all(characterId).map(hydrateState);
+  const assets = db.prepare("SELECT * FROM assets WHERE character_id = ? ORDER BY updated_at DESC, id DESC").all(characterId).map(hydrateAsset);
+  const references = db.prepare(`
+    SELECT * FROM references_gallery
+    WHERE active = 1 AND (character_id IS NULL OR character_id = ?)
+    ORDER BY priority DESC, title
+  `).all(characterId).map(hydrateReference);
+
+  return buildCharacterExportSpecFromRecords({
+    backend: "sqlite",
+    include,
+    character: hydrateCharacter(characterRow),
+    states,
+    assets,
+    references,
+    resolveResource: resolveLocalExportResource,
+  });
+}
+
+async function createCharacterExportPackage(characterId, include = "approved") {
+  const spec = await buildCharacterExportSpec(characterId, include);
+  const slug = packageSlug(spec.character.id);
+  const exportDir = join(".cache", "exports", slug);
+  const specPath = join(exportDir, "package-spec.json");
+  const outputPath = join(exportDir, `${slug}-sprite-package.zip`);
+  writeJson(safeResolve(specPath), spec);
+
+  const result = runPython([
+    "art-pipeline/tools/export_sprite_package.py",
+    "--spec",
+    specPath,
+    "--output",
+    outputPath,
+  ]);
+  if (result.code !== 0) {
+    throw Object.assign(
+      new Error(`Falha ao montar pacote de sprites: ${result.stderr || result.stdout}`),
+      { statusCode: 500 },
+    );
+  }
+
+  return {
+    spec,
+    outputPath,
+    filename: `${slug}-sprite-package.zip`,
   };
 }
 
@@ -1757,6 +2257,7 @@ async function sendCharacterToReferencesSupabase(characterId) {
 }
 
 function composePrompt({ character, state, instruction, sourceAssetPath, referencePaths }) {
+  const spec = stateSpec(state);
   const identityPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, "identity-lock.md");
   const identityText = existsSync(identityPath) ? readFileSync(identityPath, "utf8") : "";
   const basePromptPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, `${state}-v1.prompt.txt`);
@@ -1764,16 +2265,22 @@ function composePrompt({ character, state, instruction, sourceAssetPath, referen
   const activeReferences = referencePaths.length
     ? `\nActive reference paths: ${referencePaths.join(", ")}`
     : "";
+  const layout = spec.frames === 1
+    ? "Required output layout: one full-body character sprite, no animation sheet."
+    : `Required output layout: ${spec.frames} full-body animation frames in a ${spec.grid} grid, row-major order from left to right and top to bottom.`;
 
   return [
-    "Dream Path RPG sprite regeneration request.",
+    "Dream Path RPG sprite generation request.",
     `Character: ${character.displayName} (${character.id}).`,
     `State: ${state}.`,
+    `Animation goal: ${spec.description}.`,
+    layout,
     `Target/source asset: ${sourceAssetPath || "none"}.`,
     "Keep identity locked: same anatomy, outfit, weapon, palette family, outline weight and facing direction.",
     "Output a clean PNG sprite with real transparent alpha. No baked checkerboard, no background, no text, no UI, no watermark.",
     "Use fantasy pixel art with clear clusters, selective dark outline and nearest-neighbor readability.",
-    "Frame target: full body in 256x256 master-frame composition, feet near Y=236, at least 16px transparent margin.",
+    "Frame target: each final frame must read as 256x256 master-frame composition, feet near Y=236, at least 16px transparent margin.",
+    "Do not draw grid lines, labels, numbers, separators or frame captions.",
     activeReferences,
     identityText ? `\nIdentity lock:\n${identityText}` : "",
     basePrompt ? `\nBase prompt:\n${basePrompt}` : "",
@@ -1892,13 +2399,17 @@ async function createGeneration(body) {
   if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
   const character = hydrateCharacter(characterRow);
   const state = body.state || "idle";
-  const instruction = String(body.instruction || "").trim();
-  if (!instruction) throw Object.assign(new Error("Missing generation instruction."), { statusCode: 400 });
+  const spec = stateSpec(state);
+  const instruction = String(body.instruction || "").trim() || defaultInstructionForState(character, state);
+  const requiredSource = requiredSourceForState(character.id, state);
 
   let sourceAssetPath = body.sourceAssetPath || null;
   if (!sourceAssetPath && body.sourceAssetId) {
     const sourceAsset = db.prepare("SELECT * FROM assets WHERE id = ?").get(Number(body.sourceAssetId));
     sourceAssetPath = sourceAsset?.path || null;
+  }
+  if (!sourceAssetPath && requiredSource) {
+    sourceAssetPath = requiredSource.path;
   }
   let referencePaths = Array.isArray(body.referencePaths) ? body.referencePaths.filter(Boolean) : [];
   if (!referencePaths.length && Array.isArray(body.referenceIds) && body.referenceIds.length) {
@@ -1907,6 +2418,9 @@ async function createGeneration(body) {
       .all(...body.referenceIds.map(Number))
       .map((row) => row.path)
       .filter(Boolean);
+  }
+  if (requiredSource?.path && requiredSource.path !== sourceAssetPath && !referencePaths.includes(requiredSource.path)) {
+    referencePaths.unshift(requiredSource.path);
   }
   const imagePaths = [];
   if (sourceAssetPath && existsSync(safeResolve(sourceAssetPath))) imagePaths.push(sourceAssetPath);
@@ -1943,13 +2457,17 @@ async function createGeneration(body) {
     writeFileSync(safeResolve(rawPath), imageBuffer);
 
     const prepare = runPython([
-      "art-pipeline/tools/prepare_sprite_frame.py",
+      "art-pipeline/tools/prepare_sprite_sheet.py",
       "--input",
       rawPath,
       "--output",
       outputPath,
       "--canvas-size",
       "256x256",
+      "--frames",
+      String(spec.frames),
+      "--grid",
+      spec.grid,
       "--min-margin",
       "16",
       "--expected-feet-y",
@@ -1965,22 +2483,26 @@ async function createGeneration(body) {
       state,
       frameSize: "256x256",
       expectedFeetY: 236,
-      fps: 8,
+      fps: spec.fps,
+      expectedFrames: spec.frames,
     });
 
-    const assetId = upsertAsset({
+    const assetPayload = {
       characterId: character.id,
       state,
       path: outputPath,
       kind: "generated",
       status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
-      frameCount: validation.frameCount || 1,
-      fps: 8,
+      frameCount: validation.frameCount || spec.frames,
+      fps: spec.fps,
       validationReport: validation.outputs?.report || null,
       contactSheet: validation.outputs?.contactSheet || null,
       animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
       notes: `Generated by job ${jobId}.`,
-    });
+    };
+    const assetId = upsertAsset(assetPayload);
+    syncStateFromAsset(assetPayload, assetPayload.status, validation);
+    persistCatalogFromDb();
 
     updateJob(jobId, {
       status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
@@ -2006,7 +2528,16 @@ async function createGeneration(body) {
   }
 }
 
-function runValidation({ input, characterId, state, frameSize = "256x256", expectedFeetY = 236, fps = 8, outputDir = "art-pipeline/previews" }) {
+function runValidation({
+  input,
+  characterId,
+  state,
+  frameSize = "256x256",
+  expectedFeetY = 236,
+  fps = 8,
+  expectedFrames = null,
+  outputDir = "art-pipeline/previews",
+}) {
   const result = runPython([
     "art-pipeline/tools/validate_sprite_asset.py",
     "--input",
@@ -2021,6 +2552,8 @@ function runValidation({ input, characterId, state, frameSize = "256x256", expec
     String(expectedFeetY),
     "--fps",
     String(fps),
+    "--expected-frames",
+    String(expectedFrames || stateSpec(state).frames),
     "--output-dir",
     outputDir,
   ]);
@@ -2086,23 +2619,86 @@ async function remoteReferencesByIds(referenceIds) {
   ).map(hydrateReference);
 }
 
+async function latestApprovedAssetSupabase(characterId, stateName) {
+  const row = assertSupabase(await supabase
+    .from("assets")
+    .select("*")
+    .eq("character_id", characterId)
+    .eq("state", stateName)
+    .eq("status", "approved")
+    .order("updated_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle());
+  return row ? hydrateAsset(row) : null;
+}
+
+async function requiredSourceForStateSupabase(characterId, stateName) {
+  const sourceState = stateSpec(stateName).sourceState;
+  if (!sourceState) return null;
+  const sourceAsset = await latestApprovedAssetSupabase(characterId, sourceState);
+  if (!sourceAsset) {
+    throw Object.assign(
+      new Error(`Antes de gerar ${stateName}, aprove o estado ${sourceState}.`),
+      { statusCode: 400 },
+    );
+  }
+  return sourceAsset;
+}
+
+async function syncCharacterWorkflowSupabase(characterId) {
+  const states = assertSupabase(await supabase.from("states").select("*").eq("character_id", characterId)).map(hydrateState);
+  assertSupabase(await supabase.from("characters").update({
+    approval_status: approvalStatusFromStates(states),
+    next_action: nextActionFromStates(states),
+    updated_at: now(),
+  }).eq("id", characterId));
+}
+
+async function syncStateFromAssetSupabase(asset, status, validation) {
+  const preview = assetPreviewFields(asset, validation);
+  await upsertStateSupabase(asset.characterId, asset.state, {
+    status,
+    path: asset.path || null,
+    storageBucket: asset.storageBucket || SUPABASE_BUCKET,
+    storagePath: asset.storagePath || null,
+    publicUrl: asset.publicUrl || null,
+    version: 1,
+    frames: preview.frameCount,
+    fps: preview.fps,
+    validationReport: preview.validationReport,
+    contactSheet: preview.contactSheet,
+    animatedPreview: preview.animatedPreview,
+    notes: asset.notes || "",
+  });
+  await syncCharacterWorkflowSupabase(asset.characterId);
+}
+
 async function createGenerationSupabase(body) {
   const characterRow = assertSupabase(await supabase.from("characters").select("*").eq("id", body.characterId).maybeSingle());
   if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
   const character = hydrateCharacter(characterRow);
   const state = body.state || "idle";
-  const instruction = String(body.instruction || "").trim();
-  if (!instruction) throw Object.assign(new Error("Missing generation instruction."), { statusCode: 400 });
+  const spec = stateSpec(state);
+  const instruction = String(body.instruction || "").trim() || defaultInstructionForState(character, state);
+  const requiredSource = await requiredSourceForStateSupabase(character.id, state);
 
   let sourceAsset = null;
   if (body.sourceAssetId) {
     sourceAsset = assertSupabase(await supabase.from("assets").select("*").eq("id", Number(body.sourceAssetId)).maybeSingle());
   }
   let sourceAssetPath = body.sourceAssetPath || sourceAsset?.path || sourceAsset?.storage_path || null;
+  if (!sourceAssetPath && requiredSource) {
+    sourceAssetPath = requiredSource.path || requiredSource.storagePath;
+  }
   const references = await remoteReferencesByIds(body.referenceIds || []);
   let referencePaths = references.map((reference) => reference.path || reference.storagePath || reference.title).filter(Boolean);
   if (!referencePaths.length && Array.isArray(body.referencePaths)) {
     referencePaths = body.referencePaths.filter(Boolean);
+  }
+  const requiredSourcePath = requiredSource?.path || requiredSource?.storagePath || null;
+  if (requiredSourcePath && requiredSourcePath !== sourceAssetPath && !referencePaths.includes(requiredSourcePath)) {
+    referencePaths.unshift(requiredSourcePath);
   }
 
   const prompt = composePrompt({ character, state, instruction, sourceAssetPath, referencePaths });
@@ -2130,6 +2726,9 @@ async function createGenerationSupabase(body) {
     if (localSource) imagePaths.push(localSource);
   } else if (body.sourceAssetPath && existsSync(safeResolve(body.sourceAssetPath))) {
     imagePaths.push(body.sourceAssetPath);
+  } else if (requiredSource) {
+    const localSource = await localPathForRemoteAsset(requiredSource);
+    if (localSource) imagePaths.push(localSource);
   }
   for (const reference of references) {
     if (reference.path && existsSync(safeResolve(reference.path))) {
@@ -2153,13 +2752,17 @@ async function createGenerationSupabase(body) {
     writeFileSync(safeResolve(rawLocalPath), imageBuffer);
 
     const prepare = runPython([
-      "art-pipeline/tools/prepare_sprite_frame.py",
+      "art-pipeline/tools/prepare_sprite_sheet.py",
       "--input",
       rawLocalPath,
       "--output",
       outputLocalPath,
       "--canvas-size",
       "256x256",
+      "--frames",
+      String(spec.frames),
+      "--grid",
+      spec.grid,
       "--min-margin",
       "16",
       "--expected-feet-y",
@@ -2173,7 +2776,8 @@ async function createGenerationSupabase(body) {
       state,
       frameSize: "256x256",
       expectedFeetY: 236,
-      fps: 8,
+      fps: spec.fps,
+      expectedFrames: spec.frames,
       outputDir: `.cache/supabase/previews/${jobId}`,
     });
 
@@ -2181,7 +2785,7 @@ async function createGenerationSupabase(body) {
     const rawStorage = await uploadLocalFile(rawLocalPath, `raw/${character.id}/${state}/job-${jobId}-raw.png`);
     const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${character.id}/${state}/job-${jobId}`);
 
-    const assetId = await upsertAssetSupabase({
+    const assetPayload = {
       characterId: character.id,
       state,
       path: outputLocalPath,
@@ -2190,13 +2794,15 @@ async function createGenerationSupabase(body) {
       publicUrl: mainStorage.publicUrl,
       kind: "generated",
       status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
-      frameCount: validation.frameCount || 1,
-      fps: 8,
+      frameCount: validation.frameCount || spec.frames,
+      fps: spec.fps,
       validationReport: uploadedOutputs.report || null,
       contactSheet: uploadedOutputs.contactSheet || null,
       animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || null,
       notes: `Generated by Supabase job ${jobId}.`,
-    });
+    };
+    const assetId = await upsertAssetSupabase(assetPayload);
+    await syncStateFromAssetSupabase(assetPayload, assetPayload.status, validation);
 
     await updateJobSupabase(jobId, {
       status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
@@ -2227,6 +2833,7 @@ async function validateAssetSupabase(assetId) {
   const row = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
+  const spec = stateSpec(asset.state);
   const localPath = await localPathForRemoteAsset(asset);
   if (!localPath) throw Object.assign(new Error("Asset file is not available locally or in Supabase Storage."), { statusCode: 400 });
   const validation = runValidation({
@@ -2235,18 +2842,30 @@ async function validateAssetSupabase(assetId) {
     state: asset.state,
     frameSize: "256x256",
     expectedFeetY: 236,
-    fps: asset.fps || 8,
+    fps: asset.fps || spec.fps,
+    expectedFrames: spec.frames,
     outputDir: `.cache/supabase/validation/${assetId}`,
   });
   const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${asset.characterId}/${asset.state}/asset-${assetId}`);
-  assertSupabase(await supabase.from("assets").update({
+  const assetPayload = {
+    ...asset,
     status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
-    frame_count: validation.frameCount || asset.frameCount,
-    validation_report: uploadedOutputs.report || asset.validationReport,
-    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
-    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    frameCount: validation.frameCount || asset.frameCount || spec.frames,
+    fps: asset.fps || spec.fps,
+    validationReport: uploadedOutputs.report || asset.validationReport,
+    contactSheet: uploadedOutputs.contactSheet || asset.contactSheet,
+    animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+  };
+  assertSupabase(await supabase.from("assets").update({
+    status: assetPayload.status,
+    frame_count: assetPayload.frameCount,
+    fps: assetPayload.fps,
+    validation_report: assetPayload.validationReport,
+    contact_sheet: assetPayload.contactSheet,
+    animated_preview: assetPayload.animatedPreview,
     updated_at: now(),
   }).eq("id", assetId));
+  await syncStateFromAssetSupabase(assetPayload, assetPayload.status, validation);
   await persistCatalogFromSupabase();
   return validation;
 }
@@ -2255,6 +2874,7 @@ async function approveAssetSupabase(assetId) {
   const row = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
+  const spec = stateSpec(asset.state);
   const localPath = await localPathForRemoteAsset(asset);
   if (!localPath) throw Object.assign(new Error("Asset file is not available locally or in Supabase Storage."), { statusCode: 400 });
 
@@ -2264,7 +2884,8 @@ async function approveAssetSupabase(assetId) {
     state: asset.state,
     frameSize: "256x256",
     expectedFeetY: 236,
-    fps: asset.fps || 8,
+    fps: asset.fps || spec.fps,
+    expectedFrames: spec.frames,
     outputDir: `.cache/supabase/approval/${assetId}`,
   });
   if (!validation.pass) {
@@ -2274,15 +2895,36 @@ async function approveAssetSupabase(assetId) {
   const runtimeLocalPath = validation.outputs?.runtimeSheet && existsSync(safeResolve(validation.outputs.runtimeSheet))
     ? validation.outputs.runtimeSheet
     : localPath;
+  const mainStorage = await uploadLocalFile(
+    localPath,
+    asset.storagePath || `assets/${asset.characterId}/${asset.state}/asset-${assetId}.png`,
+  );
   const exportStorage = await uploadLocalFile(runtimeLocalPath, `exports/${asset.characterId}/${asset.state}-runtime.png`);
+  const assetPayload = {
+    ...asset,
+    status: "approved",
+    storageBucket: mainStorage?.storageBucket || asset.storageBucket || SUPABASE_BUCKET,
+    storagePath: mainStorage?.storagePath || asset.storagePath || null,
+    publicUrl: mainStorage?.publicUrl || asset.publicUrl || null,
+    frameCount: validation.frameCount || asset.frameCount || spec.frames,
+    fps: asset.fps || spec.fps,
+    validationReport: uploadedOutputs.report || asset.validationReport,
+    contactSheet: uploadedOutputs.contactSheet || asset.contactSheet,
+    animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    exportPath: exportStorage.storagePath,
+  };
 
   assertSupabase(await supabase.from("assets").update({
     status: "approved",
-    frame_count: validation.frameCount || asset.frameCount,
-    validation_report: uploadedOutputs.report || asset.validationReport,
-    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
-    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
-    export_path: exportStorage.storagePath,
+    storage_bucket: assetPayload.storageBucket,
+    storage_path: assetPayload.storagePath,
+    public_url: assetPayload.publicUrl,
+    frame_count: assetPayload.frameCount,
+    fps: assetPayload.fps,
+    validation_report: assetPayload.validationReport,
+    contact_sheet: assetPayload.contactSheet,
+    animated_preview: assetPayload.animatedPreview,
+    export_path: assetPayload.exportPath,
     updated_at: now(),
   }).eq("id", assetId));
 
@@ -2290,37 +2932,33 @@ async function approveAssetSupabase(assetId) {
     character_id: asset.characterId,
     state: asset.state,
     status: "approved",
-    path: asset.path || null,
-    storage_bucket: asset.storageBucket || SUPABASE_BUCKET,
-    storage_path: asset.storagePath,
-    public_url: asset.publicUrl || null,
-    frames: validation.frameCount || asset.frameCount,
-    fps: asset.fps || null,
-    validation_report: uploadedOutputs.report || asset.validationReport,
-    contact_sheet: uploadedOutputs.contactSheet || asset.contactSheet,
-    animated_preview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
+    path: assetPayload.path || null,
+    storage_bucket: assetPayload.storageBucket || SUPABASE_BUCKET,
+    storage_path: assetPayload.storagePath,
+    public_url: assetPayload.publicUrl || null,
+    frames: assetPayload.frameCount,
+    fps: assetPayload.fps,
+    validation_report: assetPayload.validationReport,
+    contact_sheet: assetPayload.contactSheet,
+    animated_preview: assetPayload.animatedPreview,
     updated_at: now(),
   }, { onConflict: "character_id,state" }));
 
-  if (asset.state === "idle") {
-    assertSupabase(await supabase.from("characters").update({
-      approval_status: "idle_approved",
-      next_action: "Criar run, attack, hit e death",
+  if (asset.state === "concept") {
+    assertSupabase(await supabase.from("states").update({
+      status: "planned",
       updated_at: now(),
-    }).eq("id", asset.characterId));
+    }).eq("character_id", asset.characterId).eq("state", "idle").like("status", "blocked_%"));
+  }
+  if (asset.state === "idle") {
     for (const nextState of ["run", "attack", "hit", "death"]) {
       assertSupabase(await supabase.from("states").update({
         status: "planned",
         updated_at: now(),
       }).eq("character_id", asset.characterId).eq("state", nextState).like("status", "blocked_%"));
     }
-  } else {
-    assertSupabase(await supabase.from("characters").update({
-      approval_status: "in_production",
-      next_action: "Continuar estados pendentes",
-      updated_at: now(),
-    }).eq("id", asset.characterId));
   }
+  await syncCharacterWorkflowSupabase(asset.characterId);
 
   await persistCatalogFromSupabase();
   return hydrateAsset(assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).single()));
@@ -2330,27 +2968,41 @@ function validateAsset(assetId) {
   const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
+  const spec = stateSpec(asset.state);
   const validation = runValidation({
     input: asset.path,
     characterId: asset.characterId,
     state: asset.state,
     frameSize: "256x256",
     expectedFeetY: 236,
-    fps: asset.fps || 8,
+    fps: asset.fps || spec.fps,
+    expectedFrames: spec.frames,
   });
+  const assetPayload = {
+    ...asset,
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    frameCount: validation.frameCount || asset.frameCount || spec.frames,
+    fps: asset.fps || spec.fps,
+    validationReport: validation.outputs?.report || null,
+    contactSheet: validation.outputs?.contactSheet || null,
+    animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
+  };
   db.prepare(`
     UPDATE assets
-    SET status=?, frame_count=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
+    SET status=?, frame_count=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
     WHERE id=?
   `).run(
-    validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
-    validation.frameCount || asset.frameCount,
-    validation.outputs?.report || null,
-    validation.outputs?.contactSheet || null,
-    validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
+    assetPayload.status,
+    assetPayload.frameCount,
+    assetPayload.fps,
+    assetPayload.validationReport,
+    assetPayload.contactSheet,
+    assetPayload.animatedPreview,
     now(),
     assetId,
   );
+  syncStateFromAsset(assetPayload, assetPayload.status, validation);
+  persistCatalogFromDb();
   return validation;
 }
 
@@ -2358,44 +3010,76 @@ function approveAsset(assetId) {
   const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
-  const validation = asset.validationReport && existsSync(safeResolve(asset.validationReport))
-    ? readJson(safeResolve(asset.validationReport), null)
-    : null;
+  const spec = stateSpec(asset.state);
+  const validation = runValidation({
+    input: asset.path,
+    characterId: asset.characterId,
+    state: asset.state,
+    frameSize: "256x256",
+    expectedFeetY: 236,
+    fps: asset.fps || spec.fps,
+    expectedFrames: spec.frames,
+  });
+  if (!validation.pass) {
+    throw Object.assign(new Error(`Asset falhou na validacao: ${(validation.failures || []).join("; ")}`), { statusCode: 400 });
+  }
   const runtimeSource = validation?.outputs?.runtimeSheet || asset.path;
   const exportPath = `art-pipeline/exports/${asset.characterId}/${asset.state}-runtime.png`;
   mkdirSync(resolve(safeResolve(exportPath), ".."), { recursive: true });
   copyFileSync(safeResolve(runtimeSource), safeResolve(exportPath));
+  const assetPayload = {
+    ...asset,
+    status: "approved",
+    frameCount: validation.frameCount || asset.frameCount || spec.frames,
+    fps: asset.fps || spec.fps,
+    validationReport: validation.outputs?.report || asset.validationReport || null,
+    contactSheet: validation.outputs?.contactSheet || asset.contactSheet || null,
+    animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || asset.animatedPreview || null,
+    exportPath,
+  };
 
-  db.prepare("UPDATE assets SET status='approved', export_path=?, updated_at=? WHERE id=?")
-    .run(exportPath, now(), assetId);
+  db.prepare(`
+    UPDATE assets
+    SET status='approved', frame_count=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, export_path=?, updated_at=?
+    WHERE id=?
+  `).run(
+    assetPayload.frameCount,
+    assetPayload.fps,
+    assetPayload.validationReport,
+    assetPayload.contactSheet,
+    assetPayload.animatedPreview,
+    assetPayload.exportPath,
+    now(),
+    assetId,
+  );
   db.prepare(`
     UPDATE states
     SET status='approved', path=?, frames=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
     WHERE character_id=? AND state=?
   `).run(
-    asset.path,
-    asset.frameCount || null,
-    asset.fps || null,
-    asset.validationReport || null,
-    asset.contactSheet || null,
-    asset.animatedPreview || null,
+    assetPayload.path,
+    assetPayload.frameCount,
+    assetPayload.fps,
+    assetPayload.validationReport,
+    assetPayload.contactSheet,
+    assetPayload.animatedPreview,
     now(),
     asset.characterId,
     asset.state,
   );
 
-  if (asset.state === "idle") {
-    db.prepare("UPDATE characters SET approval_status='idle_approved', next_action='Criar run, attack, hit e death', updated_at=? WHERE id=?")
+  if (asset.state === "concept") {
+    db.prepare("UPDATE states SET status='planned', updated_at=? WHERE character_id=? AND state='idle' AND status LIKE 'blocked_%'")
       .run(now(), asset.characterId);
+  }
+  if (asset.state === "idle") {
     for (const state of ["run", "attack", "hit", "death"]) {
       db.prepare("UPDATE states SET status='planned', updated_at=? WHERE character_id=? AND state=? AND status LIKE 'blocked_%'")
         .run(now(), asset.characterId, state);
     }
-  } else {
-    db.prepare("UPDATE characters SET approval_status='in_production', next_action='Continuar estados pendentes', updated_at=? WHERE id=?")
-      .run(now(), asset.characterId);
   }
 
+  syncCharacterWorkflow(asset.characterId);
   persistCatalogFromDb();
   return hydrateAsset(db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId));
 }
@@ -2558,6 +3242,27 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const characterExportZip = url.pathname.match(/^\/api\/characters\/([^/]+)\/export\.zip$/);
+  if (req.method === "GET" && characterExportZip) {
+    const include = url.searchParams.get("include") === "all" ? "all" : "approved";
+    const packageResult = await createCharacterExportPackage(decodeURIComponent(characterExportZip[1]), include);
+    sendDownload(
+      res,
+      packageResult.filename,
+      "application/zip",
+      readFileSync(safeResolve(packageResult.outputPath)),
+    );
+    return;
+  }
+
+  const characterExportManifest = url.pathname.match(/^\/api\/characters\/([^/]+)\/export-manifest$/);
+  if (req.method === "GET" && characterExportManifest) {
+    const include = url.searchParams.get("include") === "all" ? "all" : "approved";
+    const spec = await buildCharacterExportSpec(decodeURIComponent(characterExportManifest[1]), include);
+    sendJson(res, 200, publicExportManifest(spec));
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/characters") {
     sendJson(res, 201, shouldUseSupabase()
       ? await createCharacterSupabase(await parseBody(req))
@@ -2684,6 +3389,7 @@ ensureSchema();
 seedFromCatalog();
 scanReferences();
 dedupeReferences();
+syncAllCharacterWorkflows();
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://localhost");

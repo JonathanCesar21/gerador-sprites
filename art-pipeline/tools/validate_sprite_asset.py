@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -14,6 +15,8 @@ class FrameReport:
     index: int
     bbox: tuple[int, int, int, int] | None
     opaque_pixels: int
+    component_count: int
+    secondary_opaque_pixels: int
     edge_fringe_candidates: int
     min_margin: int | None
     feet_y: int | None
@@ -85,6 +88,42 @@ def count_opaque(frame: Image.Image, threshold: int) -> int:
     return sum(1 for value in data if value > threshold)
 
 
+def alpha_components(frame: Image.Image, threshold: int) -> list[list[tuple[int, int]]]:
+    pixels = frame.load()
+    width, height = frame.size
+    visited: set[tuple[int, int]] = set()
+    components: list[list[tuple[int, int]]] = []
+    neighbors = (
+        (-1, -1), (0, -1), (1, -1),
+        (-1, 0), (1, 0),
+        (-1, 1), (0, 1), (1, 1),
+    )
+
+    for y in range(height):
+        for x in range(width):
+            if (x, y) in visited or pixels[x, y][3] <= threshold:
+                continue
+
+            component: list[tuple[int, int]] = []
+            queue: deque[tuple[int, int]] = deque([(x, y)])
+            visited.add((x, y))
+
+            while queue:
+                cx, cy = queue.popleft()
+                component.append((cx, cy))
+                for dx, dy in neighbors:
+                    nx, ny = cx + dx, cy + dy
+                    if nx < 0 or ny < 0 or nx >= width or ny >= height or (nx, ny) in visited:
+                        continue
+                    if pixels[nx, ny][3] > threshold:
+                        visited.add((nx, ny))
+                        queue.append((nx, ny))
+
+            components.append(component)
+
+    return components
+
+
 def split_frames(image: Image.Image, frame_size: tuple[int, int]) -> list[Image.Image]:
     frame_w, frame_h = frame_size
     width, height = image.size
@@ -106,9 +145,13 @@ def frame_report(
     fringe_chroma: int,
     fringe_radius: int,
     max_edge_fringe_candidates: int,
+    max_secondary_component_pixels: int,
 ) -> FrameReport:
     bbox = alpha_bbox(frame, alpha_threshold)
     opaque_pixels = count_opaque(frame, alpha_threshold)
+    components = sorted(alpha_components(frame, alpha_threshold), key=len, reverse=True)
+    component_count = len(components)
+    secondary_opaque_pixels = sum(len(component) for component in components[1:])
     warnings: list[str] = []
 
     if bbox is None:
@@ -116,6 +159,8 @@ def frame_report(
             index=index,
             bbox=None,
             opaque_pixels=0,
+            component_count=0,
+            secondary_opaque_pixels=0,
             edge_fringe_candidates=0,
             min_margin=None,
             feet_y=None,
@@ -151,11 +196,15 @@ def frame_report(
         warnings.append(f"feet baseline differs from expected Y={expected_feet_y} by {feet_delta}px")
     if edge_fringe_candidates > max_edge_fringe_candidates:
         warnings.append(f"possible light matte fringe: {edge_fringe_candidates} edge pixels")
+    if secondary_opaque_pixels > max_secondary_component_pixels:
+        warnings.append(f"large disconnected sprite fragments: {secondary_opaque_pixels} pixels")
 
     return FrameReport(
         index=index,
         bbox=bbox,
         opaque_pixels=opaque_pixels,
+        component_count=component_count,
+        secondary_opaque_pixels=secondary_opaque_pixels,
         edge_fringe_candidates=edge_fringe_candidates,
         min_margin=actual_min_margin,
         feet_y=feet_y,
@@ -247,6 +296,8 @@ def asdict_reports(reports: Iterable[FrameReport]) -> list[dict]:
             "index": report.index,
             "bbox": report.bbox,
             "opaquePixels": report.opaque_pixels,
+            "componentCount": report.component_count,
+            "secondaryOpaquePixels": report.secondary_opaque_pixels,
             "edgeFringeCandidates": report.edge_fringe_candidates,
             "minMargin": report.min_margin,
             "feetY": report.feet_y,
@@ -273,10 +324,12 @@ def main() -> int:
     parser.add_argument("--alpha-threshold", default=8, type=int)
     parser.add_argument("--preview-scale", default=4, type=int)
     parser.add_argument("--fps", default=8, type=int)
+    parser.add_argument("--expected-frames", default=0, type=int)
     parser.add_argument("--fringe-lightness", default=150, type=int)
     parser.add_argument("--fringe-chroma", default=28, type=int)
     parser.add_argument("--fringe-radius", default=2, type=int)
     parser.add_argument("--max-edge-fringe-candidates", default=96, type=int)
+    parser.add_argument("--max-secondary-component-pixels", default=512, type=int)
     parser.add_argument("--output-dir", default=Path("art-pipeline/previews"), type=Path)
     args = parser.parse_args()
 
@@ -322,6 +375,7 @@ def main() -> int:
                 fringe_chroma=args.fringe_chroma,
                 fringe_radius=args.fringe_radius,
                 max_edge_fringe_candidates=args.max_edge_fringe_candidates,
+                max_secondary_component_pixels=args.max_secondary_component_pixels,
             )
             for index, frame in enumerate(frames)
         ]
@@ -333,9 +387,18 @@ def main() -> int:
                 failures.append(f"frame {report.index}: transparent margin below {args.min_margin}px")
             if not report.pass_feet_y:
                 failures.append(f"frame {report.index}: feet baseline outside tolerance")
+            if report.secondary_opaque_pixels > args.max_secondary_component_pixels:
+                failures.append(f"frame {report.index}: large disconnected sprite fragments")
             warnings.extend(f"frame {report.index}: {warning}" for warning in report.warnings)
 
         non_empty = [report for report in reports if report.bbox is not None]
+        if args.expected_frames > 0 and len(frames) != args.expected_frames:
+            failures.append(f"expected {args.expected_frames} frames, found {len(frames)}")
+
+        empty_frames = [report.index for report in reports if report.bbox is None]
+        if empty_frames:
+            failures.append(f"empty frames: {', '.join(str(index) for index in empty_frames)}")
+
         if non_empty:
             widths = [report.bbox[2] - report.bbox[0] for report in non_empty if report.bbox]
             heights = [report.bbox[3] - report.bbox[1] for report in non_empty if report.bbox]
@@ -367,6 +430,7 @@ def main() -> int:
         "imageSize": [width, height],
         "frameSize": [frame_w, frame_h],
         "runtimeSize": list(args.runtime_size),
+        "expectedFrames": args.expected_frames or None,
         "frameCount": len(frames),
         "pass": not failures,
         "failures": failures,
