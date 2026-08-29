@@ -66,6 +66,38 @@ function spinnerLabel(active, label, activeLabel = label) {
     : escapeHtml(label);
 }
 
+function readableJobError(error) {
+  if (!error) return "";
+  const raw = String(error).trim();
+  try {
+    const payload = JSON.parse(raw);
+    const detail = payload?.error || payload;
+    const code = detail?.code || "";
+    const type = detail?.type || "";
+    if (code === "credit_balance_exhausted" || type === "insufficient_quota") {
+      return "Sem creditos na conta da API OpenAI. Adicione creditos em platform.openai.com/settings/organization/billing.";
+    }
+    const message = detail?.message || detail?.error_description || raw;
+    return [message, code ? `(${code})` : ""].filter(Boolean).join(" ");
+  } catch {
+    return raw;
+  }
+}
+
+function isQuotaError(error) {
+  const message = readableJobError(error).toLowerCase();
+  return message.includes("credit_balance_exhausted")
+    || message.includes("insufficient_quota")
+    || message.includes("sem creditos na conta");
+}
+
+function isBatchBlockingError(error) {
+  const message = readableJobError(error).toLowerCase();
+  return isQuotaError(error)
+    || message.includes("not configured")
+    || message.includes("nao esta configurada");
+}
+
 function operationMatches(type, id = null) {
   if (state.operation?.type !== type) return false;
   if (id === null) return true;
@@ -273,6 +305,34 @@ async function downloadCharacterPackage(characterId) {
   link.click();
   link.remove();
   // Give the browser time to start the download before releasing the blob URL.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadItemIconPackage() {
+  const response = await fetch("/api/item-icons/export.zip");
+  if (!response.ok) {
+    let message = "Falha ao exportar pacote de icones.";
+    try {
+      message = (await response.json()).error || message;
+    } catch {
+      message = await response.text() || message;
+    }
+    throw new Error(message);
+  }
+
+  const blob = await response.blob();
+  const filename = filenameFromDisposition(
+    response.headers.get("Content-Disposition"),
+    "dream-path-item-icons.zip",
+  );
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
@@ -693,6 +753,7 @@ function renderAssetCard(asset) {
 
 function renderItemIcons() {
   const allItems = itemIcons();
+  const pendingItems = allItems.filter((item) => !item.path && !item.storagePath);
   const filters = state.iconFilters;
   const values = (field) => [...new Set(allItems.map((item) => item[field]).filter(Boolean))].sort();
   const filtered = allItems.filter((item) => {
@@ -705,6 +766,7 @@ function renderItemIcons() {
   });
   const selected = selectedItemIcon();
   const selectedJobs = selected ? itemIconJobs(selected.itemKey) : [];
+  const selectedError = readableJobError(selectedJobs.find((job) => job.error)?.error);
   const approved = allItems.filter((item) => item.status === "approved").length;
   const generated = allItems.filter((item) => item.path || item.storagePath).length;
   const schemaMissing = state.data.itemIconsStatus === "schema_missing";
@@ -722,6 +784,8 @@ function renderItemIcons() {
         <div class="inline-controls">
           <a class="small-button" href="/api/item-icons/template.csv" download="modelo-item-icons-dream-path.csv">Modelo CSV</a>
           <button class="small-button" data-import-item-icons ${disabledAttr(state.busy || schemaMissing)}>Importar CSV</button>
+          <button class="small-button primary" data-export-item-icons ${disabledAttr(state.busy || schemaMissing)}>${spinnerLabel(operationMatches("export_item_icons"), "Exportar todos", "Preparando...")}</button>
+          <button class="small-button primary" data-generate-all-item-icons ${disabledAttr(state.busy || schemaMissing || !pendingItems.length)}>${spinnerLabel(operationMatches("generate_all_item_icons"), pendingItems.length ? `Gerar todos (${pendingItems.length})` : "Todos gerados", "Gerando...")}</button>
           <button class="small-button" data-refresh ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("refresh"), "Atualizar", "Atualizando...")}</button>
         </div>
       </div>
@@ -748,6 +812,7 @@ function renderItemIcons() {
               <span class="pill">versao ${selected.version}</span>
               <label class="toggle"><input type="checkbox" name="useReferences" checked> referencias de estilo</label>
             </div>
+            ${selectedError ? `<div class="error-notice">${escapeHtml(selectedError)}</div>` : ""}
             <textarea name="instruction" placeholder="Ex.: manter a forma e corrigir a empunhadura; trocar apenas o material para ferro gasto."></textarea>
             <div class="inline-controls">
               <button class="button" type="submit" ${disabledAttr(state.busy || schemaMissing)}>${spinnerLabel(operationMatches("generate_item_icon", selected.itemKey), selected.path || selected.storagePath ? "Enviar correcao" : "Gerar icone", "Gerando...")}</button>
@@ -799,13 +864,14 @@ function renderItemIconCard(item) {
 }
 
 function renderItemIconJob(job) {
+  const error = readableJobError(job.error);
   return `
     <div class="job-row">
       <span>#${escapeHtml(job.id)}</span>
       <span class="pill ${badgeClass(job.status)}">${escapeHtml(job.status)}</span>
       <span>${escapeHtml(job.instruction || "Geracao inicial")}</span>
       ${job.outputPath ? `<span class="path">${escapeHtml(job.outputPath)}</span>` : ""}
-      ${job.error ? `<span class="job-error">${escapeHtml(job.error)}</span>` : ""}
+      ${error ? `<span class="job-error">${escapeHtml(error)}</span>` : ""}
     </div>
   `;
 }
@@ -831,6 +897,55 @@ async function generateItemIcon(itemKey, instruction = "", useReferences = true)
         referenceIds: useReferences ? activeReferenceIds("") : [],
       }),
     }),
+  );
+}
+
+async function generateAllItemIcons() {
+  const pendingItems = itemIcons().filter((item) => !item.path && !item.storagePath);
+  if (!pendingItems.length) {
+    alert("Todos os itens ja possuem um icone gerado.");
+    return;
+  }
+  if (!window.confirm(`Gerar ${pendingItems.length} icones sem arquivo? Cada item fara uma chamada para a API de imagens.`)) return;
+
+  const results = await runOperation(
+    {
+      type: "generate_all_item_icons",
+      label: `Gerando 0/${pendingItems.length} icones`,
+      detail: "Processando os itens em sequencia e executando a validacao tecnica de cada PNG.",
+    },
+    async () => {
+      const results = [];
+      for (const [index, item] of pendingItems.entries()) {
+        state.operation.label = `Gerando ${index + 1}/${pendingItems.length}: ${item.name}`;
+        state.operation.detail = "A chamada atual pode levar alguns minutos.";
+        renderShell();
+        render();
+        try {
+          const job = await api("/api/item-icons/generate", {
+            method: "POST",
+            body: JSON.stringify({
+              itemKey: item.itemKey,
+              sourceItemKey: "",
+              instruction: "",
+              referenceIds: activeReferenceIds(""),
+            }),
+          });
+          results.push({ item, job });
+          if (isBatchBlockingError(job?.error)) break;
+        } catch (error) {
+          results.push({ item, error: error.message });
+          if (isBatchBlockingError(error.message)) break;
+        }
+      }
+      return results;
+    },
+  );
+
+  const failed = results.filter(({ job, error }) => error || job?.status === "failed" || job?.status === "awaiting_api_key");
+  const stoppedEarly = results.length < pendingItems.length;
+  alert(
+    `Lote concluido. Processados: ${results.length}. Falhas: ${failed.length}.${stoppedEarly ? " O lote foi interrompido por um erro de creditos ou configuracao." : ""}`,
   );
 }
 
@@ -1210,6 +1325,19 @@ document.addEventListener("click", async (event) => {
     }
     if (target.dataset.generateItemIcon) {
       await generateItemIcon(target.dataset.generateItemIcon);
+    }
+    if (target.dataset.exportItemIcons !== undefined) {
+      await runOperation(
+        {
+          type: "export_item_icons",
+          label: "Exportando icones",
+          detail: "Montando o pacote com PNGs, manifesto JSON e CSV do catalogo.",
+        },
+        downloadItemIconPackage,
+      );
+    }
+    if (target.dataset.generateAllItemIcons !== undefined) {
+      await generateAllItemIcons();
     }
     if (target.dataset.selectItemIcon) {
       state.selectedItemKey = target.dataset.selectItemIcon;

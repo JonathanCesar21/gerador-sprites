@@ -673,6 +673,16 @@ tr:hover td {
   color: #f6b5ad;
 }
 
+.error-notice {
+  padding: 9px 10px;
+  border: 1px solid #754239;
+  border-radius: 6px;
+  background: rgba(211, 107, 92, 0.12);
+  color: #f6b5ad;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .target-note {
   color: var(--muted);
   font-size: 12px;

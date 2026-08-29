@@ -693,12 +693,29 @@ function spriteScaleValidationArgs() {
   ];
 }
 
-function spriteCleanupPrepareArgs() {
+function isBowCharacter(character) {
+  const weapon = String(character?.weapon || "").toLowerCase();
+  return /arco|bow|crossbow|besta|flecha|arrow/.test(weapon);
+}
+
+function isLongEquipmentCharacter(character) {
+  const weapon = String(character?.weapon || "").toLowerCase();
+  return /lanc|lan|spear|pike|staff|bast|maca|mac|machad|clav|club|maul|foice|glaive|halberd|greatsword|longbow|arco|bow|crossbow|besta/.test(weapon);
+}
+
+function gridSafetyInstruction(character) {
+  if (isBowCharacter(character)) {
+    return "The bow, bow string, arrow, both hands, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid. The bow string is weapon detail, never background.";
+  }
+  return "The book, both hands, magic effects, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid.";
+}
+
+function spriteCleanupPrepareArgs(character = null) {
   const args = [
     "--background-tolerance",
     String(SPRITE_BACKGROUND_TOLERANCE),
     "--contour-radius",
-    String(SPRITE_CONTOUR_RADIUS),
+    String(isBowCharacter(character) ? Math.max(3, SPRITE_CONTOUR_RADIUS) : SPRITE_CONTOUR_RADIUS),
   ];
   if (SPRITE_BACKGROUND_COLOR.toLowerCase() !== "auto") {
     args.push("--background-color", SPRITE_BACKGROUND_COLOR);
@@ -821,8 +838,19 @@ function referenceUsage(reference, character) {
 }
 
 function scaleCompositionInstruction(character, stateName = "") {
-  const weapon = String(character.weapon || "").toLowerCase();
-  const hasLongEquipment = /lanc|lan|spear|pike|staff|bast|maca|mac|machad|clav|club|maul|foice|glaive|halberd|greatsword|longbow/.test(weapon);
+  const hasLongEquipment = isLongEquipmentCharacter(character);
+  if (isBowCharacter(character)) {
+    const attackInstruction = stateName === "attack"
+      ? "Use a compact draw-release-recovery motion; a short arrow may point horizontally only while remaining fully inside its own cell."
+      : "Keep the bow close to the torso and use a restrained pose in every frame.";
+    return [
+      `Composition lock: keep the dense body close to ${SPRITE_TARGET_APPARENT_HEIGHT}px tall in the 256x256 safe area.`,
+      "Archer framing: keep the complete curved bow, both tips, the taut string and any arrow inside the same 256x256 cell with at least 24px clear margin from every cell boundary.",
+      "Place the bow vertically or on a compact diagonal beside the torso; never let the bow string, arrow or any bow tip span into a neighboring cell or touch the grid boundary.",
+      attackInstruction,
+      "The thin bow string is a deliberate weapon line, not background: preserve its dark pixel line and both anchor points, with enough contrast to remain visible on transparency.",
+    ].join(" ");
+  }
   if (hasLongEquipment) {
     const conceptInstruction = stateName === "concept"
       ? "For a single concept frame, hold the long weapon almost vertical or at a 60-80 degree angle, close to the torso; never use a broad horizontal pose spanning most of the cell."
@@ -842,12 +870,13 @@ function compositionCorrectionInstruction(character, stateName, instruction, sou
   const mentionsScaleOrClipping = /escala aparente|apparent body scale|target body scale|cortad|clipped|cell edge|borda da celula|margem/i.test(correction);
   if (!mentionsScaleOrClipping && !sourceAssetPath) return "";
 
-  const weapon = String(character.weapon || "").toLowerCase();
-  const hasLongEquipment = /lanc|lan|spear|pike|staff|bast|maca|mac|machad|clav|club|maul|foice|glaive|halberd|greatsword|longbow/.test(weapon);
+  const hasLongEquipment = isLongEquipmentCharacter(character);
   const sourceRule = sourceAssetPath
     ? "This is a correction pass: use the source image only to preserve character identity, palette and art style. Do not preserve its framing, scale or weapon placement when that layout violates the safe area."
     : "This is a composition correction: redraw the pose to satisfy the safe area before rendering details.";
-  const weaponRule = hasLongEquipment
+  const weaponRule = isBowCharacter(character)
+    ? "The previous archer pose was too wide because the bow, string or arrow reached a neighboring cell. Recompose every frame with the complete bow vertical or on a compact diagonal beside the torso; keep both bow tips, the string and the arrow fully inside one cell. The string is part of the weapon and must remain visible, never be removed as background."
+    : hasLongEquipment
     ? stateName === "concept"
       ? "The previous pose was too wide because the long weapon was nearly horizontal. Recompose the single concept with the weapon nearly vertical or at 60-80 degrees, close to the torso, with both endpoints well inside the frame."
       : "The previous pose was too wide because the long weapon was nearly horizontal. Recompose every frame with the weapon compact and diagonal/near-vertical, keeping its full shaft and head inside the frame."
@@ -934,7 +963,7 @@ function defaultInstructionForState(character, stateName) {
     `Palette: ${paletteDescription(character.palette)}.`,
     "Color lock: preserve the reference hue, brightness, saturation, outline darkness and material palette; do not apply a bright filter or warm/cool color wash unless explicitly requested.",
     "Grid safety: every frame must be fully contained in its own cell with at least 24px transparent margin from every cell boundary.",
-    "The book, both hands, magic effects, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid.",
+    gridSafetyInstruction(character),
     `Entity type: ${entityTypeForCharacter(character)}.`,
     isHeroCharacter(character)
       ? "This is an original hero character, never a goblin or another monster, even when style references depict monsters."
@@ -2210,6 +2239,188 @@ function packageSlug(value, fallback = "character") {
     || fallback;
 }
 
+const ITEM_ICON_CSV_COLUMNS = [
+  "item_key",
+  "nome",
+  "classe",
+  "familia",
+  "slot",
+  "faixa_fase",
+  "efeito",
+  "prompt_visual",
+  "status",
+  "version",
+  "icon_file",
+  "validation_report_file",
+];
+
+function uniqueItemIconSlug(itemKey, index, usedSlugs) {
+  const base = packageSlug(itemKey, `item-${index}`);
+  let slug = base;
+  let suffix = 2;
+  while (usedSlugs.has(slug)) {
+    slug = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  usedSlugs.add(slug);
+  return slug;
+}
+
+function itemIconExportMetadata(item) {
+  return {
+    itemKey: item.itemKey,
+    name: item.name,
+    itemClass: item.itemClass,
+    family: item.family,
+    slot: item.slot,
+    phaseRange: item.phaseRange,
+    effect: item.effect,
+    visualPrompt: item.visualPrompt,
+    status: item.status,
+    version: item.version,
+    notes: item.notes,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+async function getItemIconExportRecords() {
+  if (shouldUseSupabase()) {
+    await seedSupabaseFromLocalIfEmpty();
+    const rows = assertSupabase(await supabase.from("item_icons").select("*").order("family").order("item_class").order("item_key"));
+    return { backend: "supabase", items: rows.map(hydrateItemIcon) };
+  }
+  return {
+    backend: "sqlite",
+    items: db.prepare("SELECT * FROM item_icons ORDER BY family, item_class, item_key").all().map(hydrateItemIcon),
+  };
+}
+
+async function localPathForItemIconValidationReport(item) {
+  const localPath = existingLocalPath(item.validationReport);
+  if (localPath || !item.validationReport || !shouldUseSupabase()) return localPath;
+  try {
+    return await downloadStorageFile(
+      item.storageBucket || SUPABASE_BUCKET,
+      item.validationReport,
+      storageCachePath(`item-icons-${item.itemKey}`, item.validationReport),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function buildItemIconExportSpec() {
+  const { backend, items } = await getItemIconExportRecords();
+  const usedSlugs = new Set();
+  const exportItems = [];
+
+  for (const [index, item] of items.entries()) {
+    const slug = uniqueItemIconSlug(item.itemKey, index + 1, usedSlugs);
+    const iconLocalPath = backend === "supabase"
+      ? await localPathForRemoteItemIcon(item)
+      : existingLocalPath(item.path);
+    const validationReportLocalPath = await localPathForItemIconValidationReport(item);
+    const metadata = itemIconExportMetadata(item);
+    exportItems.push({
+      ...metadata,
+      icon: iconLocalPath
+        ? {
+          file: `icons/${slug}.png`,
+          downloadPath: `/api/item-icons/${encodeURIComponent(item.itemKey)}/download`,
+        }
+        : null,
+      validationReport: validationReportLocalPath
+        ? { file: `validation/${slug}.json` }
+        : null,
+      localPath: iconLocalPath,
+      validationReportLocalPath,
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    packageType: "dream-path-item-icons",
+    exportedAt: now(),
+    backend,
+    iconFormat: {
+      width: 512,
+      height: 512,
+      format: "png",
+      background: "transparent",
+    },
+    csvColumns: ITEM_ICON_CSV_COLUMNS,
+    items: exportItems,
+    missingItems: exportItems
+      .filter((item) => !item.icon)
+      .map((item) => ({ itemKey: item.itemKey, name: item.name, status: item.status })),
+  };
+}
+
+function publicItemIconExportManifest(spec) {
+  return {
+    schemaVersion: spec.schemaVersion,
+    packageType: spec.packageType,
+    exportedAt: spec.exportedAt,
+    backend: spec.backend,
+    iconFormat: spec.iconFormat,
+    csvColumns: spec.csvColumns,
+    package: {
+      zipPath: "/api/item-icons/export.zip",
+      manifestPath: "/api/item-icons/export-manifest",
+      iconsPath: "/api/item-icons/{itemKey}/download",
+      iconsFolder: "icons",
+    },
+    items: spec.items.map(({ localPath, validationReportLocalPath, ...item }) => ({
+      ...item,
+      icon: item.icon
+        ? { ...item.icon, downloadUrl: item.icon.downloadPath }
+        : null,
+    })),
+    missingItems: spec.missingItems,
+  };
+}
+
+async function createItemIconExportPackage() {
+  const spec = await buildItemIconExportSpec();
+  const exportDir = join(".cache", "exports", "item-icons");
+  const specPath = join(exportDir, "package-spec.json");
+  const outputPath = join(exportDir, "dream-path-item-icons.zip");
+  writeJson(safeResolve(specPath), spec);
+
+  const result = runPython([
+    "art-pipeline/tools/export_item_icons_package.py",
+    "--spec",
+    specPath,
+    "--output",
+    outputPath,
+  ]);
+  if (result.code !== 0) {
+    throw Object.assign(
+      new Error(`Falha ao montar pacote de icones: ${result.stderr || result.stdout}`),
+      { statusCode: 500 },
+    );
+  }
+
+  return {
+    spec,
+    outputPath,
+    filename: "dream-path-item-icons.zip",
+  };
+}
+
+async function itemIconFileForDownload(itemKey) {
+  const item = shouldUseSupabase()
+    ? await remoteItemIconRecord(itemKey)
+    : localItemIconRecord(itemKey);
+  if (!item) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  const localPath = shouldUseSupabase()
+    ? await localPathForRemoteItemIcon(item)
+    : existingLocalPath(item.path);
+  if (!localPath) throw Object.assign(new Error("Arquivo do icone nao encontrado."), { statusCode: 404 });
+  return { item, localPath };
+}
+
 function storageCachePath(characterId, storagePath) {
   const clean = String(storagePath || "file")
     .replaceAll("\\", "/")
@@ -2975,7 +3186,7 @@ function composePrompt({ character, state, instruction, sourceAssetPath, referen
       ? "A palette or color change was explicitly requested; apply only that requested color change and keep all other colors stable."
       : "Color lock: preserve the source asset hue, brightness, saturation, outline darkness and material palette; do not apply a bright filter or warm/cool color wash.",
     "Grid safety: every frame must be fully contained in its own cell with at least 24px transparent margin from every cell boundary.",
-    "The book, both hands, magic effects, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid.",
+    gridSafetyInstruction(character),
     "Output a clean PNG sprite with real transparent alpha. No baked checkerboard, no background, no text, no UI, no watermark.",
     "Use fantasy pixel art with clear clusters, selective dark outline and nearest-neighbor readability.",
     "Frame target: each final frame must read as 256x256 master-frame composition, feet near Y=236, at least 16px transparent margin.",
@@ -3148,10 +3359,17 @@ function lockSpritePalette(inputPath, referencePath) {
   return result.stdout.trim();
 }
 
-function prepareWarningFromResult(result) {
+function prepareWarningFromResult(result, character = null) {
   const output = `${result.stdout || ""}\n${result.stderr || ""}`;
   const warning = output.match(/^PREPARE_WARNING:\s*(.+)$/m);
-  return warning ? warning[1].trim() : null;
+  if (!warning) return null;
+  const message = warning[1].trim();
+  return isBowCharacter(character)
+    ? message.replace(
+      "every book, hand, effect and limb",
+      "the bow, bow string, arrow, hands, effects and limbs",
+    )
+    : message;
 }
 
 async function assetPreviewSource(assetId) {
@@ -3345,13 +3563,13 @@ async function createGeneration(body) {
       "16",
       "--expected-feet-y",
       "236",
-      ...spriteCleanupPrepareArgs(),
+      ...spriteCleanupPrepareArgs(character),
       ...spriteScalePrepareArgs(),
     ]);
     if (prepare.code !== 0) {
       throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
     }
-    const prepareWarning = prepareWarningFromResult(prepare);
+    const prepareWarning = prepareWarningFromResult(prepare, character);
     if (lockPalette) lockSpritePalette(outputPath, sourceAssetPath);
 
     const validation = runValidation({
@@ -3698,11 +3916,11 @@ async function createGenerationSupabase(body) {
       "16",
       "--expected-feet-y",
       "236",
-      ...spriteCleanupPrepareArgs(),
+      ...spriteCleanupPrepareArgs(character),
       ...spriteScalePrepareArgs(),
     ]);
     if (prepare.code !== 0) throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
-    const prepareWarning = prepareWarningFromResult(prepare);
+    const prepareWarning = prepareWarningFromResult(prepare, character);
     if (lockPalette) lockSpritePalette(outputLocalPath, paletteReferencePath);
 
     const validation = runValidation({
@@ -4484,6 +4702,35 @@ async function handleApi(req, res, url) {
 
   if (req.method === "GET" && url.pathname === "/api/item-icons/template.csv") {
     sendCsv(res, "modelo-item-icons-dream-path.csv", itemIconTemplateCsv());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/item-icons/export-manifest") {
+    const spec = await buildItemIconExportSpec();
+    sendJson(res, 200, publicItemIconExportManifest(spec));
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/item-icons/export.zip") {
+    const packageResult = await createItemIconExportPackage();
+    sendDownload(
+      res,
+      packageResult.filename,
+      "application/zip",
+      readFileSync(safeResolve(packageResult.outputPath)),
+    );
+    return;
+  }
+
+  const itemIconDownload = url.pathname.match(/^\/api\/item-icons\/([^/]+)\/download$/);
+  if (req.method === "GET" && itemIconDownload) {
+    const { item, localPath } = await itemIconFileForDownload(decodeURIComponent(itemIconDownload[1]));
+    sendDownload(
+      res,
+      `${packageSlug(item.itemKey, "item-icon")}.png`,
+      "image/png",
+      readFileSync(safeResolve(localPath)),
+    );
     return;
   }
 
