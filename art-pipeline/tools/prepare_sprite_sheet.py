@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from prepare_sprite_frame import alpha_components, clean_sprite_alpha, fit_to_canvas
+from prepare_sprite_frame import alpha_components, clean_sprite_alpha, fit_to_canvas, parse_rgb_color
 
 
 def parse_size(value: str) -> tuple[int, int]:
@@ -85,6 +85,21 @@ def remove_border_secondary_components(
     return rgba
 
 
+def source_edge_sides(image: Image.Image, alpha_threshold: int = 32) -> list[str]:
+    pixels = image.load()
+    width, height = image.size
+    sides = []
+    if any(pixels[0, y][3] > alpha_threshold for y in range(height)):
+        sides.append("left")
+    if any(pixels[width - 1, y][3] > alpha_threshold for y in range(height)):
+        sides.append("right")
+    if any(pixels[x, 0][3] > alpha_threshold for x in range(width)):
+        sides.append("top")
+    if any(pixels[x, height - 1][3] > alpha_threshold for x in range(width)):
+        sides.append("bottom")
+    return sides
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare a generated sprite image as a horizontal spritesheet.")
     parser.add_argument("--input", required=True, type=Path)
@@ -100,7 +115,13 @@ def main() -> int:
     parser.add_argument("--fringe-chroma", default=28, type=int)
     parser.add_argument("--fringe-radius", default=2, type=int)
     parser.add_argument("--fringe-max-area", default=96, type=int)
+    parser.add_argument("--background-tolerance", default=24, type=int)
+    parser.add_argument("--contour-radius", default=2, type=int)
+    parser.add_argument("--background-color", default="auto", type=parse_rgb_color)
     parser.add_argument("--border-secondary-max-ratio", default=0.2, type=float)
+    parser.add_argument("--target-apparent-height", default=0, type=int)
+    parser.add_argument("--scale-density-ratio", default=0.12, type=float)
+    parser.add_argument("--scale-min-pixels", default=6, type=int)
     args = parser.parse_args()
 
     if args.frames <= 0:
@@ -116,7 +137,8 @@ def main() -> int:
         source_frames = split_grid(image, columns, rows, args.frames)
 
     prepared_frames: list[Image.Image] = []
-    for source_frame in source_frames:
+    clipping_errors: list[str] = []
+    for source_index, source_frame in enumerate(source_frames):
         transparent = clean_sprite_alpha(
             source_frame,
             alpha_threshold=args.alpha_threshold,
@@ -125,19 +147,35 @@ def main() -> int:
             fringe_chroma=args.fringe_chroma,
             fringe_radius=args.fringe_radius,
             fringe_max_area=args.fringe_max_area,
+            background_tolerance=args.background_tolerance,
+            contour_radius=args.contour_radius,
+            background_color=args.background_color,
         )
         transparent = remove_border_secondary_components(
             transparent,
             alpha_threshold=args.alpha_threshold,
             max_area_ratio=args.border_secondary_max_ratio,
         )
+        clipped_sides = source_edge_sides(transparent, alpha_threshold=max(args.alpha_threshold, 32))
+        if clipped_sides:
+            clipping_errors.append(f"frame {source_index + 1}: {', '.join(clipped_sides)}")
         prepared_frames.append(
             fit_to_canvas(
                 transparent,
                 canvas_size=args.canvas_size,
                 min_margin=args.min_margin,
                 expected_feet_y=args.expected_feet_y,
+                target_apparent_height=args.target_apparent_height,
+                scale_density_ratio=args.scale_density_ratio,
+                scale_min_pixels=args.scale_min_pixels,
             )
+        )
+
+    if clipping_errors:
+        print(
+            "PREPARE_WARNING: Source frames have foreground touching a cell edge ("
+            + "; ".join(clipping_errors)
+            + "). Regenerate with every book, hand, effect and limb fully inside its own grid cell."
         )
 
     frame_w, frame_h = args.canvas_size

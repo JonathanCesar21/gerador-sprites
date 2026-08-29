@@ -34,6 +34,18 @@ const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "";
 const SUPABASE_BUCKET = process.env.SUPABASE_BUCKET || "sprite-pipeline";
 const SUPABASE_STORAGE_PUBLIC = process.env.SUPABASE_STORAGE_PUBLIC === "true";
+const SPRITE_TARGET_APPARENT_HEIGHT = Number(process.env.SPRITE_TARGET_APPARENT_HEIGHT || 218);
+const SPRITE_TARGET_APPARENT_HEIGHT_TOLERANCE = Number(process.env.SPRITE_TARGET_APPARENT_HEIGHT_TOLERANCE || 18);
+const SPRITE_SCALE_DENSITY_RATIO = Number(process.env.SPRITE_SCALE_DENSITY_RATIO || 0.12);
+const SPRITE_SCALE_MIN_PIXELS = Number(process.env.SPRITE_SCALE_MIN_PIXELS || 6);
+const SPRITE_BACKGROUND_TOLERANCE = Number(process.env.SPRITE_BACKGROUND_TOLERANCE || 24);
+const SPRITE_CONTOUR_RADIUS = Number(process.env.SPRITE_CONTOUR_RADIUS || 2);
+const SPRITE_BACKGROUND_COLOR = process.env.SPRITE_BACKGROUND_COLOR || "auto";
+const SPRITE_PALETTE_LOCK = process.env.SPRITE_PALETTE_LOCK !== "false";
+const ITEM_ICON_BASE_PROMPT = "Ícone de item RPG 2D, fantasia medieval, objeto isolado e centralizado, fundo transparente, sem texto, sem personagem, alta definição, silhueta clara, iluminação suave, estilo consistente entre os itens, formato PNG 512x512.";
+const ITEM_ICON_CANVAS_SIZE = "512x512";
+const ITEM_ICON_GENERATION_SIZE = "1024x1024";
+const ITEM_ICON_MIN_MARGIN = Number(process.env.ITEM_ICON_MIN_MARGIN || 48);
 const supabase = SUPABASE_URL && SUPABASE_SECRET_KEY
   ? createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
     auth: {
@@ -270,6 +282,44 @@ function ensureSchema() {
       created_at TEXT NOT NULL,
       FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE,
       FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS item_icons (
+      item_key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      item_class TEXT DEFAULT '',
+      family TEXT DEFAULT '',
+      slot TEXT DEFAULT '',
+      phase_range TEXT DEFAULT '',
+      effect TEXT DEFAULT '',
+      visual_prompt TEXT DEFAULT '',
+      status TEXT DEFAULT 'planned',
+      version INTEGER DEFAULT 1,
+      path TEXT,
+      storage_bucket TEXT,
+      storage_path TEXT UNIQUE,
+      public_url TEXT,
+      raw_path TEXT,
+      validation_report TEXT,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS item_icon_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_key TEXT NOT NULL,
+      status TEXT NOT NULL,
+      instruction TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      source_item_key TEXT,
+      output_path TEXT,
+      raw_output_path TEXT,
+      validation_report TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (item_key) REFERENCES item_icons(item_key) ON DELETE CASCADE
     );
   `);
 
@@ -617,6 +667,45 @@ function stateSpec(stateName) {
   return spec;
 }
 
+function spriteScalePrepareArgs() {
+  if (SPRITE_TARGET_APPARENT_HEIGHT <= 0) return [];
+  return [
+    "--target-apparent-height",
+    String(SPRITE_TARGET_APPARENT_HEIGHT),
+    "--scale-density-ratio",
+    String(SPRITE_SCALE_DENSITY_RATIO),
+    "--scale-min-pixels",
+    String(SPRITE_SCALE_MIN_PIXELS),
+  ];
+}
+
+function spriteScaleValidationArgs() {
+  if (SPRITE_TARGET_APPARENT_HEIGHT <= 0) return [];
+  return [
+    "--target-apparent-height",
+    String(SPRITE_TARGET_APPARENT_HEIGHT),
+    "--target-apparent-height-tolerance",
+    String(SPRITE_TARGET_APPARENT_HEIGHT_TOLERANCE),
+    "--scale-density-ratio",
+    String(SPRITE_SCALE_DENSITY_RATIO),
+    "--scale-min-pixels",
+    String(SPRITE_SCALE_MIN_PIXELS),
+  ];
+}
+
+function spriteCleanupPrepareArgs() {
+  const args = [
+    "--background-tolerance",
+    String(SPRITE_BACKGROUND_TOLERANCE),
+    "--contour-radius",
+    String(SPRITE_CONTOUR_RADIUS),
+  ];
+  if (SPRITE_BACKGROUND_COLOR.toLowerCase() !== "auto") {
+    args.push("--background-color", SPRITE_BACKGROUND_COLOR);
+  }
+  return args;
+}
+
 function stateStatusMap(states) {
   return Object.fromEntries(states.map((item) => [item.state, item.status]));
 }
@@ -658,6 +747,176 @@ function nextActionForStatus(status) {
   return "Continuar producao";
 }
 
+const HERO_FAMILIES = new Set([
+  "hero",
+  "heroes",
+  "warrior",
+  "warriors",
+  "archer",
+  "archers",
+  "mage",
+  "mages",
+  "rogue",
+  "rogues",
+  "ranger",
+  "rangers",
+  "cleric",
+  "clerics",
+]);
+
+function isHeroCharacter(character) {
+  return HERO_FAMILIES.has(String(character?.family || "").trim().toLowerCase());
+}
+
+function entityTypeForCharacter(character) {
+  return isHeroCharacter(character) ? "hero" : "monster";
+}
+
+function entityRootForCharacter(character) {
+  return isHeroCharacter(character) ? "heroes" : "monsters";
+}
+
+function paletteFromCsv(value) {
+  const colors = String(value || "")
+    .split(/[|,]/)
+    .map((color) => color.trim())
+    .filter(Boolean);
+  return colors.length ? { colors } : {};
+}
+
+function storedOrCsvPalette(existingRow, csvValue) {
+  if (existingRow?.palette_json) {
+    try {
+      const stored = JSON.parse(existingRow.palette_json);
+      if (stored && typeof stored === "object" && Object.keys(stored).length) return stored;
+    } catch {
+      // A malformed old palette should not prevent a CSV import.
+    }
+  }
+  return paletteFromCsv(csvValue);
+}
+
+function paletteDescription(palette) {
+  if (!palette) return "catalog palette";
+  if (Array.isArray(palette)) return palette.join(", ");
+  if (Array.isArray(palette.colors)) return palette.colors.join(", ");
+  return Object.entries(palette)
+    .map(([name, value]) => `${name}: ${value}`)
+    .join(", ") || "catalog palette";
+}
+
+function isIdentityReference(reference, character) {
+  const sameCharacter = Boolean(reference?.characterId)
+    && String(reference.characterId) === String(character?.id);
+  if (!sameCharacter) return false;
+  const classification = Array.isArray(reference.classification) ? reference.classification : [];
+  const kind = String(reference.kind || "").toLowerCase();
+  return reference.priority === "identity"
+    || kind.includes("identity")
+    || classification.some((item) => String(item).toLowerCase().includes("identity"));
+}
+
+function referenceUsage(reference, character) {
+  return isIdentityReference(reference, character) ? "IDENTITY + STYLE" : "STYLE ONLY";
+}
+
+function scaleCompositionInstruction(character, stateName = "") {
+  const weapon = String(character.weapon || "").toLowerCase();
+  const hasLongEquipment = /lanc|lan|spear|pike|staff|bast|maca|mac|machad|clav|club|maul|foice|glaive|halberd|greatsword|longbow/.test(weapon);
+  if (hasLongEquipment) {
+    const conceptInstruction = stateName === "concept"
+      ? "For a single concept frame, hold the long weapon almost vertical or at a 60-80 degree angle, close to the torso; never use a broad horizontal pose spanning most of the cell."
+      : "For animation frames, keep the weapon on a compact 45-80 degree diagonal or close to the torso in every frame; never use a broad horizontal pose that makes the body shrink.";
+    return [
+      `Composition lock: keep the dense body close to ${SPRITE_TARGET_APPARENT_HEIGHT}px tall in the 256x256 safe area.`,
+      "Fit the entire long or heavy weapon, both feet, hands and every effect inside the 224px safe width and 221px safe height while preserving that body scale.",
+      conceptInstruction,
+      "Use a compact swing arc or tuck part of the shaft behind the body; never let the weapon, feet, hands or effects touch a grid boundary, get clipped or force the body to shrink.",
+    ].join(" ");
+  }
+  return `Composition lock: keep the dense body close to ${SPRITE_TARGET_APPARENT_HEIGHT}px tall in the 256x256 safe area; keep the complete silhouette inside the safe area and compact any wide attack pose before reducing the character scale.`;
+}
+
+function compositionCorrectionInstruction(character, stateName, instruction, sourceAssetPath) {
+  const correction = String(instruction || "");
+  const mentionsScaleOrClipping = /escala aparente|apparent body scale|target body scale|cortad|clipped|cell edge|borda da celula|margem/i.test(correction);
+  if (!mentionsScaleOrClipping && !sourceAssetPath) return "";
+
+  const weapon = String(character.weapon || "").toLowerCase();
+  const hasLongEquipment = /lanc|lan|spear|pike|staff|bast|maca|mac|machad|clav|club|maul|foice|glaive|halberd|greatsword|longbow/.test(weapon);
+  const sourceRule = sourceAssetPath
+    ? "This is a correction pass: use the source image only to preserve character identity, palette and art style. Do not preserve its framing, scale or weapon placement when that layout violates the safe area."
+    : "This is a composition correction: redraw the pose to satisfy the safe area before rendering details.";
+  const weaponRule = hasLongEquipment
+    ? stateName === "concept"
+      ? "The previous pose was too wide because the long weapon was nearly horizontal. Recompose the single concept with the weapon nearly vertical or at 60-80 degrees, close to the torso, with both endpoints well inside the frame."
+      : "The previous pose was too wide because the long weapon was nearly horizontal. Recompose every frame with the weapon compact and diagonal/near-vertical, keeping its full shaft and head inside the frame."
+    : "Recompose the complete silhouette inside the safe area; do not make the character smaller to solve an overflow.";
+  return [
+    "MANDATORY COMPOSITION CORRECTION:",
+    sourceRule,
+    `The dense body must occupy approximately ${SPRITE_TARGET_APPARENT_HEIGHT}px of a 256px master frame, about 85% of the frame height, while the complete silhouette remains inside the inner safe area.`,
+    weaponRule,
+    "If the pose and the target body scale conflict, change the pose or equipment placement. Do not repeat the old layout, do not crop any limb or weapon, and do not shrink the whole character to fit.",
+  ].join(" ");
+}
+
+function requestsPaletteChange(instruction) {
+  return /\bpaleta\b|\bcor(?:es)?\b|\bcolor\b|\bmatiz\w*|\bhue\b|\bsaturad\w*|\bbrilho\b|\bbrightness\b|\bcontraste\b|\bcontrast\b|mais claro|mais escuro|mais quente|mais frio|\bwarm\b|\bcool\b/i.test(String(instruction || ""));
+}
+
+function needsCompositionRework(instruction) {
+  return /escala aparente|apparent body scale|target body scale|cortad|clipped|cell edge|borda da celula|margem/i.test(String(instruction || ""));
+}
+
+function shouldRecomposeWithoutSource(stateName, instruction, sourceAssetPath) {
+  return Boolean(sourceAssetPath) && stateName === "concept" && needsCompositionRework(instruction);
+}
+
+function shouldLockPalette(instruction, sourceAssetPath) {
+  return SPRITE_PALETTE_LOCK && Boolean(sourceAssetPath) && !requestsPaletteChange(instruction);
+}
+
+function progressionInstruction(character) {
+  if (!isHeroCharacter(character)) return "";
+
+  const tier = String(character.tier || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase();
+  const firstStage = Number(character.firstStage || character.first_stage || 1);
+  const isStarter = firstStage <= 1 || new Set(["base", "starter", "initial", "inicial", "common", "comum"])
+    .has(tier);
+
+  if (isStarter) {
+    const family = String(character.family || "").toLowerCase();
+    const classConstraint = family.includes("archer") || family.includes("arqueiro")
+      ? "For a starter archer, use a plain wood bow, a small basic quiver and simple leather protection; no decorated bow, multiple quivers or precision gear."
+      : family.includes("mage") || family.includes("mago")
+        ? "For a starter mage, use one restrained arcane sign only: a plain short wooden staff or simple closed spellbook with a small controlled glow; no ornate grimoire, orbiting symbols or large elemental spectacle."
+        : family.includes("warrior") || family.includes("guerreiro")
+          ? "For a starter warrior, use a basic wood or iron axe with a simple handle, cloth or leather protection and at most a small metal plate; no full armor, crest, spikes or decorated war gear."
+          : "Use a plain entry-level version of the catalog weapon and outfit, with practical cloth or leather protection.";
+    return [
+      "Progression profile: LEVEL 1 STARTER HERO, a newly recruited adventurer.",
+      "The character must visibly look inexperienced and modest in equipment while remaining polished, readable and appealing pixel art.",
+      "Use a low equipment budget: one simple primary weapon from the catalog, basic cloth or worn leather, minimal protection and only a few practical accessories.",
+      "Keep the catalog class identity, weapon category and color palette, but simplify every material into an entry-level version: plain wood or iron, small basic quiver or pouch, simple hood, belt, boots or gloves.",
+      "This starter profile takes priority over decorative adjectives in the catalog: preserve the class idea and readable silhouette, but downgrade ornament, material quality and visual complexity.",
+      "The catalog weapon must remain recognizable, but words such as large or war-grade describe its class silhouette and readability, not an ornate or high-tier item.",
+      "Do not add ornate armor, full plate, layered ceremonial clothing, elaborate jewelry, trophies, capes with complex trims, secondary weapons, large crystals, floating runes or multiple magical effects.",
+      classConstraint,
+      "The art quality, pixel clusters, selective outline and material separation must stay high; poor means humble gear and early progression, never low-detail rendering or unfinished art.",
+    ].join(" ");
+  }
+
+  return [
+    `Progression profile: ADVANCED HERO, tier ${character.tier || "specialization"}, starting at stage ${firstStage}.`,
+    "Richer equipment, stronger materials and more distinctive accessories are allowed only when supported by the catalog; preserve the class identity and do not make this character look like a level 1 starter.",
+  ].join(" ");
+}
+
 function defaultInstructionForState(character, stateName) {
   const spec = stateSpec(stateName);
   const layout = spec.frames === 1
@@ -670,7 +929,18 @@ function defaultInstructionForState(character, stateName) {
     `Character silhouette: ${character.silhouette || "use the catalog silhouette"}.`,
     `Outfit: ${character.outfit || "use the catalog outfit"}.`,
     `Weapon: ${character.weapon || "use the catalog weapon"}.`,
+    `Family: ${character.family || "catalog family"}; role: ${character.role || "catalog role"}; tier: ${character.tier || "catalog tier"}.`,
+    progressionInstruction(character),
+    `Palette: ${paletteDescription(character.palette)}.`,
+    "Color lock: preserve the reference hue, brightness, saturation, outline darkness and material palette; do not apply a bright filter or warm/cool color wash unless explicitly requested.",
+    "Grid safety: every frame must be fully contained in its own cell with at least 24px transparent margin from every cell boundary.",
+    "The book, both hands, magic effects, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid.",
+    `Entity type: ${entityTypeForCharacter(character)}.`,
+    isHeroCharacter(character)
+      ? "This is an original hero character, never a goblin or another monster, even when style references depict monsters."
+      : "Keep the character as the requested creature; do not copy the identity of another reference character.",
     "Keep the same facing, anatomy, palette family, outline weight, feet baseline and apparent scale across every frame.",
+    scaleCompositionInstruction(character, stateName),
     "Do not add labels, frame numbers, separators, shadows, UI, background, watermark or extra characters.",
   ].join("\n");
 }
@@ -688,7 +958,28 @@ function syncAllCharacterWorkflows() {
   }
 }
 
+function resetDownstreamAfterConceptApproval(characterId) {
+  const downstreamStates = ["idle", "run", "attack", "hit", "death"];
+  const placeholders = downstreamStates.map(() => "?").join(",");
+  db.prepare(`
+    UPDATE assets
+    SET status='superseded', updated_at=?
+    WHERE character_id=? AND state IN (${placeholders}) AND status <> 'superseded'
+  `).run(now(), characterId, ...downstreamStates);
+  db.prepare(`
+    UPDATE jobs
+    SET status='superseded', error=COALESCE(error, 'Superseded after concept approval.'), updated_at=?
+    WHERE character_id=? AND state IN (${placeholders}) AND status NOT IN ('superseded', 'failed')
+  `).run(now(), characterId, ...downstreamStates);
+  for (const stateName of downstreamStates) {
+    db.prepare("UPDATE states SET status=?, updated_at=? WHERE character_id=? AND state=?")
+      .run(stateName === "idle" ? "planned" : "blocked_until_idle", now(), characterId, stateName);
+  }
+}
+
 function latestApprovedAsset(characterId, stateName) {
+  const state = db.prepare("SELECT status FROM states WHERE character_id = ? AND state = ?").get(characterId, stateName);
+  if (state && state.status !== "approved") return null;
   const row = db.prepare(`
     SELECT * FROM assets
     WHERE character_id = ? AND state = ? AND status = 'approved'
@@ -747,6 +1038,8 @@ function getLocalDashboard() {
   const references = db.prepare("SELECT * FROM references_gallery ORDER BY priority DESC, active DESC, title").all().map(hydrateReference);
   const jobs = db.prepare("SELECT * FROM jobs ORDER BY id DESC LIMIT 80").all().map(hydrateJob);
   const messages = db.prepare("SELECT * FROM messages ORDER BY id ASC").all();
+  const itemIcons = db.prepare("SELECT * FROM item_icons ORDER BY family, item_class, item_key").all().map(hydrateItemIcon);
+  const itemIconJobs = db.prepare("SELECT * FROM item_icon_jobs ORDER BY id DESC LIMIT 120").all().map(hydrateItemIconJob);
 
   return {
     api: {
@@ -762,6 +1055,9 @@ function getLocalDashboard() {
     references,
     jobs,
     messages,
+    itemIcons,
+    itemIconJobs,
+    itemIconsStatus: "ready",
   };
 }
 
@@ -770,6 +1066,7 @@ function hydrateCharacter(row) {
     id: row.id,
     displayName: row.display_name,
     family: row.family,
+    entityType: entityTypeForCharacter({ family: row.family }),
     role: row.role,
     tier: row.tier,
     firstStage: row.first_stage,
@@ -952,6 +1249,44 @@ function toReferenceRow(reference) {
   };
 }
 
+function toItemIconRow(item) {
+  return {
+    item_key: item.itemKey || item.item_key,
+    name: item.name || item.nome || item.itemKey || item.item_key,
+    item_class: item.itemClass || item.item_class || item.classe || "",
+    family: item.family || item.familia || "",
+    slot: item.slot || "",
+    phase_range: item.phaseRange || item.phase_range || item.faixaFase || item.faixa_fase || "",
+    effect: item.effect || item.efeito || "",
+    visual_prompt: item.visualPrompt || item.visual_prompt || item.promptVisual || item.prompt_visual || "",
+    status: item.status || "planned",
+    version: Number(item.version || 1),
+    path: item.path || null,
+    storage_bucket: item.storageBucket || item.storage_bucket || null,
+    storage_path: item.storagePath || item.storage_path || null,
+    public_url: item.publicUrl || item.public_url || null,
+    raw_path: item.rawPath || item.raw_path || null,
+    validation_report: item.validationReport || item.validation_report || null,
+    notes: item.notes || "",
+    updated_at: now(),
+  };
+}
+
+function toItemIconJobRow(job) {
+  return {
+    item_key: job.itemKey || job.item_key,
+    status: job.status || "queued",
+    instruction: job.instruction || "",
+    prompt: job.prompt || "",
+    source_item_key: job.sourceItemKey || job.source_item_key || null,
+    output_path: job.outputPath || job.output_path || null,
+    raw_output_path: job.rawOutputPath || job.raw_output_path || null,
+    validation_report: job.validationReport || job.validation_report || null,
+    error: job.error || null,
+    updated_at: now(),
+  };
+}
+
 function assertSupabase(result) {
   if (result.error) {
     const error = new Error(result.error.message || "Supabase request failed.");
@@ -1004,6 +1339,17 @@ async function enrichReferenceUrls(reference) {
   return {
     ...reference,
     url: reference.publicUrl || await signedStorageUrl(bucket, reference.storagePath),
+  };
+}
+
+async function enrichItemIconUrls(item) {
+  const bucket = item.storageBucket || SUPABASE_BUCKET;
+  const url = item.publicUrl || await signedStorageUrl(bucket, item.storagePath);
+  return {
+    ...item,
+    url,
+    iconUrl: url,
+    validationReportUrl: await signedStorageUrl(bucket, item.validationReport),
   };
 }
 
@@ -1118,6 +1464,94 @@ async function addReferenceSupabase(reference) {
   return hydrateReference(data).id;
 }
 
+async function upsertItemIconSupabase(item, preserveCurrent = false) {
+  let merged = item;
+  if (preserveCurrent) {
+    const existing = assertSupabase(await supabase.from("item_icons").select("*").eq("item_key", item.itemKey).maybeSingle());
+    if (existing) merged = { ...hydrateItemIcon(existing), ...item };
+  }
+  const data = assertSupabase(await supabase.from("item_icons").upsert(toItemIconRow(merged), { onConflict: "item_key" }).select().single());
+  return hydrateItemIcon(data);
+}
+
+async function updateItemIconSupabase(itemKey, changes) {
+  const current = assertSupabase(await supabase.from("item_icons").select("*").eq("item_key", itemKey).maybeSingle());
+  if (!current) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  const data = assertSupabase(await supabase.from("item_icons")
+    .update({ ...toItemIconRow({ ...hydrateItemIcon(current), ...changes }), updated_at: now() })
+    .eq("item_key", itemKey)
+    .select()
+    .single());
+  return hydrateItemIcon(data);
+}
+
+async function insertItemIconJobSupabase(job) {
+  const data = assertSupabase(await supabase.from("item_icon_jobs").insert(toItemIconJobRow(job)).select().single());
+  return data.id;
+}
+
+async function updateItemIconJobSupabase(id, changes) {
+  const current = assertSupabase(await supabase.from("item_icon_jobs").select("*").eq("id", id).maybeSingle());
+  if (!current) throw Object.assign(new Error("Item icon job not found."), { statusCode: 404 });
+  const data = assertSupabase(await supabase.from("item_icon_jobs")
+    .update({ ...toItemIconJobRow({ ...hydrateItemIconJob(current), ...changes }), updated_at: now() })
+    .eq("id", id)
+    .select()
+    .single());
+  return hydrateItemIconJob(data);
+}
+
+async function getSupabaseItemIconData() {
+  try {
+    const iconRows = assertSupabase(await supabase.from("item_icons").select("*").order("family").order("item_class").order("item_key"));
+    const jobRows = assertSupabase(await supabase.from("item_icon_jobs").select("*").order("id", { ascending: false }).limit(120));
+    return {
+      itemIcons: await Promise.all(iconRows.map((row) => enrichItemIconUrls(hydrateItemIcon(row)))),
+      itemIconJobs: jobRows.map(hydrateItemIconJob),
+      itemIconsStatus: "ready",
+    };
+  } catch (error) {
+    const classified = classifySupabaseError(error);
+    if (classified.status === "schema_missing") {
+      return { itemIcons: [], itemIconJobs: [], itemIconsStatus: "schema_missing" };
+    }
+    throw error;
+  }
+}
+
+async function importItemIconsFromCsvSupabase(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de item."), { statusCode: 400 });
+  }
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["item_key", "nome", "classe", "familia", "slot", "faixa_fase", "efeito", "prompt_visual"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(normalizeHeader(header)));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV de icones sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const imported = [];
+  const skipped = [];
+  for (let index = 1; index < rows.length; index += 1) {
+    const item = normalizeItemIconFromCsv(rows[index], headerMap);
+    if (!item.itemKey || !item.name) {
+      skipped.push({ row: index + 1, reason: "item_key ou nome vazio" });
+      continue;
+    }
+    const existing = assertSupabase(await supabase.from("item_icons").select("item_key").eq("item_key", item.itemKey).maybeSingle());
+    await upsertItemIconSupabase(item, true);
+    imported.push({ row: index + 1, itemKey: item.itemKey, name: item.name, action: existing ? "updated" : "created" });
+  }
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+  };
+}
+
 async function seedSupabaseFromLocalIfEmpty() {
   const countResult = await supabase.from("characters").select("id", { count: "exact", head: true });
   assertSupabase(countResult);
@@ -1132,6 +1566,7 @@ async function syncLocalToSupabase() {
     states: 0,
     assets: 0,
     references: 0,
+    itemIcons: 0,
   };
 
   for (const character of local.characters) {
@@ -1195,6 +1630,26 @@ async function syncLocalToSupabase() {
     });
     migrated.references += 1;
   }
+  for (const item of local.itemIcons || []) {
+    const storage = item.path && existsSync(safeResolve(item.path))
+      ? await uploadLocalFile(item.path, `item-icons/${packageSlug(item.itemKey)}/icon.png`)
+      : null;
+    const raw = item.rawPath && existsSync(safeResolve(item.rawPath))
+      ? await uploadLocalFile(item.rawPath, `item-icons/${packageSlug(item.itemKey)}/raw.png`)
+      : null;
+    const report = item.validationReport && existsSync(safeResolve(item.validationReport))
+      ? await uploadLocalFile(item.validationReport, `item-icons/${packageSlug(item.itemKey)}/validation.json`)
+      : null;
+    await upsertItemIconSupabase({
+      ...item,
+      storageBucket: storage?.storageBucket || item.storageBucket,
+      storagePath: storage?.storagePath || item.storagePath,
+      publicUrl: storage?.publicUrl || item.publicUrl,
+      rawPath: raw?.storagePath || item.rawPath,
+      validationReport: report?.storagePath || item.validationReport,
+    }, true);
+    migrated.itemIcons += 1;
+  }
   return { migrated: true, ...migrated };
 }
 
@@ -1206,6 +1661,7 @@ async function getSupabaseDashboard() {
   const referenceRows = assertSupabase(await supabase.from("references_gallery").select("*").order("priority", { ascending: false }).order("active", { ascending: false }).order("title")).map(hydrateReference);
   const jobs = assertSupabase(await supabase.from("jobs").select("*").order("id", { ascending: false }).limit(80)).map(hydrateJob);
   const messages = assertSupabase(await supabase.from("messages").select("*").order("id"));
+  const itemIconData = await getSupabaseItemIconData();
 
   const assets = await Promise.all(assetRows.map(enrichAssetUrls));
   const states = await Promise.all(stateRows.map(enrichStateUrls));
@@ -1228,6 +1684,7 @@ async function getSupabaseDashboard() {
     references,
     jobs,
     messages,
+    ...itemIconData,
   };
 }
 
@@ -1529,7 +1986,7 @@ function importCharactersFromCsv(csvText) {
         facing: existing?.facing || "right",
         masterFrame: existing?.master_frame || "256x256",
         runtimeFrame: existing?.runtime_frame || "128x128",
-        palette: existing ? JSON.parse(existing.palette_json || "{}") : {},
+        palette: storedOrCsvPalette(existing, getValue(row, "paleta")),
         silhouette: getValue(row, "silhueta"),
         outfit: getValue(row, "roupa"),
         weapon: getValue(row, "arma"),
@@ -1556,6 +2013,181 @@ function importCharactersFromCsv(csvText) {
     skipped,
     rows: imported,
     importedAt: stamp,
+  };
+}
+
+function itemIconTemplateCsv() {
+  const headers = ["item_key", "nome", "classe", "familia", "slot", "faixa_fase", "efeito", "prompt_visual"];
+  const example = [
+    "frontier_wood_blade",
+    "Espada Fragil de Madeira",
+    "warrior",
+    "frontier",
+    "weapon",
+    "1-3",
+    "",
+    "espada curta feita de madeira rachada, cabo simples e marcas de uso",
+  ];
+  return `${headers.join(",")}\r\n${example.map(csvEscape).join(",")}\r\n`;
+}
+
+function normalizeItemIconFromCsv(row, headerMap) {
+  const value = (name) => String(row[headerMap.get(normalizeHeader(name))] ?? "").trim();
+  return {
+    itemKey: value("item_key"),
+    name: value("nome"),
+    itemClass: value("classe"),
+    family: value("familia"),
+    slot: value("slot"),
+    phaseRange: value("faixa_fase"),
+    effect: value("efeito"),
+    visualPrompt: value("prompt_visual"),
+  };
+}
+
+function upsertItemIconLocal(item, preserveCurrent = false) {
+  const existing = db.prepare("SELECT * FROM item_icons WHERE item_key = ?").get(item.itemKey);
+  const current = existing ? hydrateItemIcon(existing) : null;
+  const merged = preserveCurrent && current ? { ...current, ...item } : item;
+  const row = toItemIconRow(merged);
+  const stamp = now();
+  if (existing) {
+    db.prepare(`
+      UPDATE item_icons
+      SET name=?, item_class=?, family=?, slot=?, phase_range=?, effect=?, visual_prompt=?, status=?, version=?,
+          path=?, storage_bucket=?, storage_path=?, public_url=?, raw_path=?, validation_report=?, notes=?, updated_at=?
+      WHERE item_key=?
+    `).run(
+      row.name, row.item_class, row.family, row.slot, row.phase_range, row.effect, row.visual_prompt, row.status, row.version,
+      row.path, row.storage_bucket, row.storage_path, row.public_url, row.raw_path, row.validation_report, row.notes, stamp, row.item_key,
+    );
+  } else {
+    db.prepare(`
+      INSERT INTO item_icons (
+        item_key, name, item_class, family, slot, phase_range, effect, visual_prompt, status, version,
+        path, storage_bucket, storage_path, public_url, raw_path, validation_report, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      row.item_key, row.name, row.item_class, row.family, row.slot, row.phase_range, row.effect, row.visual_prompt, row.status, row.version,
+      row.path, row.storage_bucket, row.storage_path, row.public_url, row.raw_path, row.validation_report, row.notes, stamp, stamp,
+    );
+  }
+  return hydrateItemIcon(db.prepare("SELECT * FROM item_icons WHERE item_key = ?").get(row.item_key));
+}
+
+function updateItemIconLocal(itemKey, changes) {
+  const current = db.prepare("SELECT * FROM item_icons WHERE item_key = ?").get(itemKey);
+  if (!current) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  return upsertItemIconLocal({ ...hydrateItemIcon(current), ...changes }, false);
+}
+
+function insertItemIconJobLocal(job) {
+  const row = toItemIconJobRow(job);
+  return Number(db.prepare(`
+    INSERT INTO item_icon_jobs (
+      item_key, status, instruction, prompt, source_item_key, output_path, raw_output_path,
+      validation_report, error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    row.item_key, row.status, row.instruction, row.prompt, row.source_item_key, row.output_path,
+    row.raw_output_path, row.validation_report, row.error, now(), now(),
+  ).lastInsertRowid);
+}
+
+function updateItemIconJobLocal(id, changes) {
+  const current = db.prepare("SELECT * FROM item_icon_jobs WHERE id = ?").get(id);
+  if (!current) throw Object.assign(new Error("Item icon job not found."), { statusCode: 404 });
+  const row = toItemIconJobRow({ ...hydrateItemIconJob(current), ...changes });
+  db.prepare(`
+    UPDATE item_icon_jobs
+    SET status=?, instruction=?, prompt=?, source_item_key=?, output_path=?, raw_output_path=?, validation_report=?, error=?, updated_at=?
+    WHERE id=?
+  `).run(
+    row.status, row.instruction, row.prompt, row.source_item_key, row.output_path, row.raw_output_path,
+    row.validation_report, row.error, now(), id,
+  );
+}
+
+function importItemIconsFromCsv(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de item."), { statusCode: 400 });
+  }
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["item_key", "nome", "classe", "familia", "slot", "faixa_fase", "efeito", "prompt_visual"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(normalizeHeader(header)));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV de icones sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const imported = [];
+  const skipped = [];
+  db.exec("BEGIN");
+  try {
+    for (let index = 1; index < rows.length; index += 1) {
+      const item = normalizeItemIconFromCsv(rows[index], headerMap);
+      if (!item.itemKey || !item.name) {
+        skipped.push({ row: index + 1, reason: "item_key ou nome vazio" });
+        continue;
+      }
+      const existing = db.prepare("SELECT item_key FROM item_icons WHERE item_key = ?").get(item.itemKey);
+      upsertItemIconLocal(item, true);
+      imported.push({ row: index + 1, itemKey: item.itemKey, name: item.name, action: existing ? "updated" : "created" });
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+  };
+}
+
+function hydrateItemIcon(row) {
+  return {
+    itemKey: row.item_key,
+    name: row.name,
+    itemClass: row.item_class || "",
+    family: row.family || "",
+    slot: row.slot || "",
+    phaseRange: row.phase_range || "",
+    effect: row.effect || "",
+    visualPrompt: row.visual_prompt || "",
+    status: row.status || "planned",
+    version: Number(row.version || 1),
+    path: row.path || null,
+    storageBucket: row.storage_bucket || null,
+    storagePath: row.storage_path || null,
+    publicUrl: row.public_url || null,
+    rawPath: row.raw_path || null,
+    validationReport: row.validation_report || null,
+    notes: row.notes || "",
+    iconUrl: row.public_url || null,
+    validationReportUrl: null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateItemIconJob(row) {
+  return {
+    id: row.id,
+    itemKey: row.item_key,
+    status: row.status,
+    instruction: row.instruction,
+    prompt: row.prompt,
+    sourceItemKey: row.source_item_key || null,
+    outputPath: row.output_path || null,
+    rawOutputPath: row.raw_output_path || null,
+    validationReport: row.validation_report || null,
+    error: row.error || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -1645,7 +2277,9 @@ async function buildCharacterExportSpecFromRecords({
     const spec = stateSpec(stateName);
     const state = statesByName.get(stateName) || null;
     const stateAssets = assets.filter((asset) => asset.state === stateName);
-    let selectedAsset = stateAssets.find((asset) => asset.status === "approved") || null;
+    let selectedAsset = state?.status === "approved"
+      ? stateAssets.find((asset) => asset.status === "approved") || null
+      : null;
     if (!selectedAsset && include === "all") selectedAsset = stateAssets[0] || null;
     if (!selectedAsset && state?.status === "approved") selectedAsset = stateAssetFallback(state);
 
@@ -1763,6 +2397,7 @@ async function buildCharacterExportSpecFromRecords({
       }
       : null,
     character,
+    runtimeFolder: packageSlug(character.id),
     states: exportStates,
     missingStates,
     references: exportReferences,
@@ -1770,6 +2405,24 @@ async function buildCharacterExportSpecFromRecords({
 }
 
 function publicExportManifest(spec) {
+  const runtimeFolder = spec.runtimeFolder || packageSlug(spec.character.id);
+  const runtimeAssets = {
+    folder: runtimeFolder,
+    frameSize: spec.character.runtimeFrame || "128x128",
+    states: spec.states.map((item) => {
+      const stateName = packageSlug(item.state, "state");
+      const frameCount = Number(item.frameCount || item.expectedFrames || 0);
+      return {
+        state: stateName,
+        sheet: `${runtimeFolder}/${stateName}.png`,
+        frames: Array.from({ length: frameCount }, (_, index) => (
+          `${runtimeFolder}/frames/${stateName}/frame-${String(index + 1).padStart(3, "0")}.png`
+        )),
+        frameCount,
+        fps: Number(item.fps || 0),
+      };
+    }),
+  };
   return {
     ...spec,
     package: {
@@ -1777,6 +2430,8 @@ function publicExportManifest(spec) {
       zipManifest: "manifest.json",
       statesFolder: "states",
       referencesFolder: "references",
+      runtimeFolder,
+      runtimeAssets,
     },
     states: spec.states.map((item) => {
       const {
@@ -1886,9 +2541,17 @@ function sendCharacterToReferences(characterId) {
   if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
   const character = hydrateCharacter(characterRow);
   const acceptedStatuses = new Set(["approved", "technical_pass_pending_visual_approval"]);
+  const approvedStates = new Set(
+    db.prepare("SELECT state FROM states WHERE character_id = ? AND status = 'approved'")
+      .all(characterId)
+      .map((row) => row.state),
+  );
   const assets = db.prepare("SELECT * FROM assets WHERE character_id = ? ORDER BY state, id").all(characterId)
     .map(hydrateAsset)
-    .filter((asset) => acceptedStatuses.has(asset.status) && asset.path && existsSync(safeResolve(asset.path)));
+    .filter((asset) => approvedStates.has(asset.state)
+      && acceptedStatuses.has(asset.status)
+      && asset.path
+      && existsSync(safeResolve(asset.path)));
 
   if (!assets.length) {
     throw Object.assign(
@@ -2130,7 +2793,7 @@ async function importCharactersFromCsvSupabase(csvText) {
       facing: existing?.facing || "right",
       masterFrame: existing?.master_frame || "256x256",
       runtimeFrame: existing?.runtime_frame || "128x128",
-      palette: existing ? JSON.parse(existing.palette_json || "{}") : {},
+      palette: storedOrCsvPalette(existing, getValue(row, "paleta")),
       silhouette: getValue(row, "silhueta"),
       outfit: getValue(row, "roupa"),
       weapon: getValue(row, "arma"),
@@ -2202,9 +2865,16 @@ async function sendCharacterToReferencesSupabase(characterId) {
   if (!characterRow) throw Object.assign(new Error("Character not found."), { statusCode: 404 });
   const character = hydrateCharacter(characterRow);
   const acceptedStatuses = ["approved", "technical_pass_pending_visual_approval"];
+  const approvedStateRows = assertSupabase(await supabase
+    .from("states")
+    .select("state")
+    .eq("character_id", characterId)
+    .eq("status", "approved"));
+  const approvedStates = new Set(approvedStateRows.map((row) => row.state));
   const assets = assertSupabase(
     await supabase.from("assets").select("*").eq("character_id", characterId).in("status", acceptedStatuses).order("state").order("id"),
-  ).map(hydrateAsset).filter((asset) => asset.storagePath || (asset.path && existsSync(safeResolve(asset.path))));
+  ).map(hydrateAsset).filter((asset) => approvedStates.has(asset.state)
+    && (asset.storagePath || (asset.path && existsSync(safeResolve(asset.path)))));
 
   if (!assets.length) {
     throw Object.assign(
@@ -2256,14 +2926,28 @@ async function sendCharacterToReferencesSupabase(characterId) {
   };
 }
 
-function composePrompt({ character, state, instruction, sourceAssetPath, referencePaths }) {
+function composePrompt({ character, state, instruction, sourceAssetPath, referencePaths = [], references = [] }) {
   const spec = stateSpec(state);
-  const identityPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, "identity-lock.md");
+  const entityRoot = entityRootForCharacter(character);
+  const identityPath = join(ROOT, "art-pipeline", "sources", entityRoot, character.family || "uncategorized", character.id, "identity-lock.md");
   const identityText = existsSync(identityPath) ? readFileSync(identityPath, "utf8") : "";
-  const basePromptPath = join(ROOT, "art-pipeline", "sources", "monsters", character.family || "goblins", character.id, `${state}-v1.prompt.txt`);
+  const basePromptPath = join(ROOT, "art-pipeline", "sources", entityRoot, character.family || "uncategorized", character.id, `${state}-v1.prompt.txt`);
   const basePrompt = existsSync(basePromptPath) ? readFileSync(basePromptPath, "utf8") : "";
-  const activeReferences = referencePaths.length
-    ? `\nActive reference paths: ${referencePaths.join(", ")}`
+  const referenceList = references.length
+    ? references
+    : referencePaths.map((path) => ({ path, classification: ["style reference"] }));
+  const activeReferences = referenceList.length
+    ? [
+      "Reference handling:",
+      "Use each reference according to the usage label below. A reference marked STYLE ONLY contributes only pixel-art language, palette relationships, outline treatment, cluster shading, framing and animation readability.",
+      ...referenceList.map((reference) => {
+        const label = reference.title || reference.path || reference.storagePath || "reference image";
+        const usage = referenceUsage(reference, character);
+        return usage === "IDENTITY + STYLE"
+          ? `- ${label}: IDENTITY + STYLE for this same character.`
+          : `- ${label}: STYLE ONLY. Do not copy its species, face, anatomy, clothing, weapon, colors as identity, pose identity or silhouette.`;
+      }),
+    ].join("\n")
     : "";
   const layout = spec.frames === 1
     ? "Required output layout: one full-body character sprite, no animation sheet."
@@ -2272,20 +2956,72 @@ function composePrompt({ character, state, instruction, sourceAssetPath, referen
   return [
     "Dream Path RPG sprite generation request.",
     `Character: ${character.displayName} (${character.id}).`,
+    `Catalog family: ${character.family || "unspecified"}; role: ${character.role || "unspecified"}; tier: ${character.tier || "unspecified"}.`,
+    `Entity type lock: ${entityTypeForCharacter(character)}.`,
+    isHeroCharacter(character)
+      ? "This output must be an original HERO defined by the catalog: human or humanoid hero design, not a goblin, monster or altered copy of a monster reference."
+      : "This output must remain the requested creature and must not inherit the identity of another character.",
     `State: ${state}.`,
     `Animation goal: ${spec.description}.`,
     layout,
+    `Catalog silhouette: ${character.silhouette || "use the catalog silhouette"}.`,
+    `Catalog outfit: ${character.outfit || "use the catalog outfit"}.`,
+    `Catalog weapon: ${character.weapon || "use the catalog weapon"}.`,
+    progressionInstruction(character),
+    `Catalog palette: ${paletteDescription(character.palette)}.`,
     `Target/source asset: ${sourceAssetPath || "none"}.`,
-    "Keep identity locked: same anatomy, outfit, weapon, palette family, outline weight and facing direction.",
+    "Keep the target catalog identity locked: its own anatomy, outfit, weapon, palette family, outline weight and facing direction.",
+    requestsPaletteChange(instruction)
+      ? "A palette or color change was explicitly requested; apply only that requested color change and keep all other colors stable."
+      : "Color lock: preserve the source asset hue, brightness, saturation, outline darkness and material palette; do not apply a bright filter or warm/cool color wash.",
+    "Grid safety: every frame must be fully contained in its own cell with at least 24px transparent margin from every cell boundary.",
+    "The book, both hands, magic effects, feet, clothing and every other visible part must be complete; nothing may cross into an adjacent cell or be clipped by the grid.",
     "Output a clean PNG sprite with real transparent alpha. No baked checkerboard, no background, no text, no UI, no watermark.",
     "Use fantasy pixel art with clear clusters, selective dark outline and nearest-neighbor readability.",
     "Frame target: each final frame must read as 256x256 master-frame composition, feet near Y=236, at least 16px transparent margin.",
+    `Scale target: the dense body mass should stay close to ${SPRITE_TARGET_APPARENT_HEIGHT}px apparent height.`,
+    scaleCompositionInstruction(character, state),
+    "For animation sheets, keep the same character anchor and do not trade away the book or effects to fit the cell.",
     "Do not draw grid lines, labels, numbers, separators or frame captions.",
     activeReferences,
     identityText ? `\nIdentity lock:\n${identityText}` : "",
     basePrompt ? `\nBase prompt:\n${basePrompt}` : "",
+    compositionCorrectionInstruction(character, state, instruction, sourceAssetPath),
     `\nUser correction:\n${instruction}`,
   ].filter(Boolean).join("\n");
+}
+
+function validationFailureMessage(validation) {
+  const failures = validation?.failures || [];
+  const scale = validation?.scale || {};
+  const scaleFailure = failures.find((failure) => failure.includes("apparent body scale outside target"));
+  if (scaleFailure && (scale.medianApparentHeight || scale.maxApparentHeight) && scale.targetApparentHeight) {
+    const limitingBy = (scale.limitingBy || []).map((axis) => axis === "width" ? "largura" : "altura");
+    const limitingText = limitingBy.length ? ` pela ${limitingBy.join(" e pela ")}` : "";
+    const measuredHeight = scale.medianApparentHeight || scale.maxApparentHeight;
+    const measuredLabel = scale.medianApparentHeight ? "mediana" : "maxima";
+    const rangeText = scale.minApparentHeight && scale.maxApparentHeight
+      ? ` (faixa ${scale.minApparentHeight}-${scale.maxApparentHeight}px)`
+      : "";
+    return [
+      `Escala aparente do corpo fora do alvo: ${measuredLabel} ${measuredHeight}px${rangeText}; alvo ${scale.targetApparentHeight}px +/- ${scale.targetApparentHeightTolerance || 0}px.`,
+      `A composicao ficou limitada${limitingText} da silhueta completa.`,
+      "Gere novamente com a arma longa ou pesada inclinada, com arco de ataque compacto ou recolhida junto ao corpo; nao deixe pes ou arma serem cortados.",
+    ].join(" ");
+  }
+  return failures.join("; ") || "Falha na validacao tecnica.";
+}
+
+function prepareWarningFromNotes(notes) {
+  return String(notes || "").match(/Prepare warning:\s*(.+?)(?:\s+Aceito manualmente|$)/)?.[1] || null;
+}
+
+function assetTechnicalIssue(asset, validation) {
+  const prepareWarning = prepareWarningFromNotes(asset?.notes);
+  return [
+    prepareWarning,
+    validation?.pass ? null : validationFailureMessage(validation),
+  ].filter(Boolean).join(" ") || "Falha na validacao tecnica.";
 }
 
 function insertMessage(characterId, state, role, content, jobId = null) {
@@ -2322,16 +3058,23 @@ function updateJob(id, changes) {
   );
 }
 
-async function callOpenAIImage({ prompt, imagePaths }) {
+async function callOpenAIImage({
+  prompt,
+  imagePaths = [],
+  size = "1024x1024",
+  quality = process.env.OPENAI_IMAGE_QUALITY || "medium",
+  background = "transparent",
+  outputFormat = "png",
+}) {
   const model = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2";
   if (imagePaths.length) {
     const form = new FormData();
     form.append("model", model);
     form.append("prompt", prompt);
-    form.append("size", "1024x1024");
-    form.append("quality", process.env.OPENAI_IMAGE_QUALITY || "medium");
-    form.append("output_format", "png");
-    form.append("background", "transparent");
+    form.append("size", size);
+    form.append("quality", quality);
+    form.append("output_format", outputFormat);
+    form.append("background", background);
     for (const imagePath of imagePaths.slice(0, 8)) {
       const full = safeResolve(imagePath);
       const content = readFileSync(full);
@@ -2355,10 +3098,10 @@ async function callOpenAIImage({ prompt, imagePaths }) {
     body: JSON.stringify({
       model,
       prompt,
-      size: "1024x1024",
-      quality: process.env.OPENAI_IMAGE_QUALITY || "medium",
-      output_format: "png",
-      background: "transparent",
+      size,
+      quality,
+      output_format: outputFormat,
+      background,
       n: 1,
     }),
   });
@@ -2389,9 +3132,127 @@ function runPython(args) {
   };
 }
 
+function lockSpritePalette(inputPath, referencePath) {
+  const result = runPython([
+    "art-pipeline/tools/lock_sprite_palette.py",
+    "--input",
+    inputPath,
+    "--reference",
+    referencePath,
+    "--output",
+    inputPath,
+  ]);
+  if (result.code !== 0) {
+    throw new Error(`Palette lock failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout.trim();
+}
+
+function prepareWarningFromResult(result) {
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`;
+  const warning = output.match(/^PREPARE_WARNING:\s*(.+)$/m);
+  return warning ? warning[1].trim() : null;
+}
+
+async function assetPreviewSource(assetId) {
+  let asset;
+  let state;
+  if (shouldUseSupabase()) {
+    const assetRow = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
+    if (!assetRow) throw Object.assign(new Error("Asset nao encontrado."), { statusCode: 404 });
+    asset = hydrateAsset(assetRow);
+    const stateRow = assertSupabase(await supabase
+      .from("states")
+      .select("*")
+      .eq("character_id", asset.characterId)
+      .eq("state", asset.state)
+      .maybeSingle());
+    state = stateRow ? hydrateState(stateRow) : null;
+  } else {
+    const assetRow = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
+    if (!assetRow) throw Object.assign(new Error("Asset nao encontrado."), { statusCode: 404 });
+    asset = hydrateAsset(assetRow);
+    const stateRow = db.prepare("SELECT * FROM states WHERE character_id = ? AND state = ?")
+      .get(asset.characterId, asset.state);
+    state = stateRow ? hydrateState(stateRow) : null;
+  }
+
+  const previewPath = asset.animatedPreview || state?.animatedPreview || null;
+  const sourcePath = asset.path || state?.path || null;
+  const sourceStoragePath = asset.storagePath || state?.storagePath || null;
+  const candidates = [
+    { localPath: sourcePath, storagePath: sourceStoragePath, isPreview: false },
+    { localPath: previewPath, storagePath: previewPath, isPreview: true },
+  ].filter((candidate) => candidate.localPath || candidate.storagePath);
+  let localPath = null;
+  let selectedCandidate = null;
+  if (shouldUseSupabase()) {
+    for (const candidate of candidates) {
+      try {
+        localPath = await resolveSupabaseExportResource(asset.characterId, {
+          localPath: candidate.localPath,
+          storageBucket: asset.storageBucket || state?.storageBucket || SUPABASE_BUCKET,
+          storagePath: candidate.storagePath,
+        });
+        if (localPath) {
+          selectedCandidate = candidate;
+          break;
+        }
+      } catch {
+        // Try the preview path when the source file is unavailable.
+      }
+    }
+  } else {
+    for (const candidate of candidates) {
+      localPath = existingLocalPath(candidate.localPath);
+      if (localPath) {
+        selectedCandidate = candidate;
+        break;
+      }
+    }
+  }
+  if (!localPath) {
+    throw Object.assign(new Error("Este asset nao possui arquivo de preview ou spritesheet disponivel."), { statusCode: 404 });
+  }
+
+  return {
+    asset,
+    state,
+    localPath,
+    isPreview: Boolean(selectedCandidate?.isPreview),
+  };
+}
+
+async function createSlowAssetPreview(assetId, fps) {
+  const source = await assetPreviewSource(assetId);
+  const outputPath = `.cache/slow-previews/asset-${assetId}-fps-${fps}.gif`;
+  const result = runPython([
+    "art-pipeline/tools/slow_sprite_preview.py",
+    "--input",
+    source.localPath,
+    "--output",
+    outputPath,
+    "--fps",
+    String(fps),
+    "--frame-size",
+    "256x256",
+    "--expected-frames",
+    String(Number(source.asset.frameCount || source.state?.frames || 0)),
+    "--scale",
+    source.isPreview ? "1" : "4",
+  ]);
+  if (result.code !== 0 || !existsSync(safeResolve(outputPath))) {
+    throw Object.assign(
+      new Error(`Falha ao criar preview lento: ${result.stderr || result.stdout}`),
+      { statusCode: 500 },
+    );
+  }
+  return outputPath;
+}
+
 function stateOutputPath(character, state, suffix) {
   const family = character.family || "uncategorized";
-  return `art-pipeline/sources/monsters/${family}/${character.id}/${state}-${suffix}.png`;
+  return `art-pipeline/sources/${entityRootForCharacter(character)}/${family}/${character.id}/${state}-${suffix}.png`;
 }
 
 async function createGeneration(body) {
@@ -2411,24 +3272,36 @@ async function createGeneration(body) {
   if (!sourceAssetPath && requiredSource) {
     sourceAssetPath = requiredSource.path;
   }
+  let references = [];
   let referencePaths = Array.isArray(body.referencePaths) ? body.referencePaths.filter(Boolean) : [];
   if (!referencePaths.length && Array.isArray(body.referenceIds) && body.referenceIds.length) {
     const placeholders = body.referenceIds.map(() => "?").join(",");
-    referencePaths = db.prepare(`SELECT path FROM references_gallery WHERE id IN (${placeholders}) AND active = 1`)
+    references = db.prepare(`SELECT * FROM references_gallery WHERE id IN (${placeholders}) AND active = 1`)
       .all(...body.referenceIds.map(Number))
-      .map((row) => row.path)
+      .map(hydrateReference);
+    referencePaths = references
+      .map((reference) => reference.path || reference.storagePath || reference.title)
       .filter(Boolean);
   }
   if (requiredSource?.path && requiredSource.path !== sourceAssetPath && !referencePaths.includes(requiredSource.path)) {
     referencePaths.unshift(requiredSource.path);
   }
+  const omitSourceForComposition = shouldRecomposeWithoutSource(state, instruction, sourceAssetPath);
+  const lockPalette = shouldLockPalette(instruction, sourceAssetPath)
+    && existsSync(safeResolve(sourceAssetPath));
   const imagePaths = [];
-  if (sourceAssetPath && existsSync(safeResolve(sourceAssetPath))) imagePaths.push(sourceAssetPath);
+  if (!omitSourceForComposition && sourceAssetPath && existsSync(safeResolve(sourceAssetPath))) imagePaths.push(sourceAssetPath);
   for (const referencePath of referencePaths) {
     if (referencePath && existsSync(safeResolve(referencePath))) imagePaths.push(referencePath);
   }
 
-  const prompt = composePrompt({ character, state, instruction, sourceAssetPath, referencePaths });
+  const prompt = composePrompt({
+    character,
+    state,
+    instruction,
+    sourceAssetPath: omitSourceForComposition ? null : sourceAssetPath,
+    referencePaths,
+  });
   const jobId = insertJob({ characterId: character.id, state, instruction, prompt, sourceAssetPath });
   insertMessage(character.id, state, "user", instruction, jobId);
 
@@ -2472,10 +3345,14 @@ async function createGeneration(body) {
       "16",
       "--expected-feet-y",
       "236",
+      ...spriteCleanupPrepareArgs(),
+      ...spriteScalePrepareArgs(),
     ]);
     if (prepare.code !== 0) {
       throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
     }
+    const prepareWarning = prepareWarningFromResult(prepare);
+    if (lockPalette) lockSpritePalette(outputPath, sourceAssetPath);
 
     const validation = runValidation({
       input: outputPath,
@@ -2486,38 +3363,43 @@ async function createGeneration(body) {
       fps: spec.fps,
       expectedFrames: spec.frames,
     });
+    const technicalPass = validation.pass && !prepareWarning;
+    const technicalIssue = [
+      prepareWarning,
+      validation.pass ? null : validationFailureMessage(validation),
+    ].filter(Boolean).join(" ");
 
     const assetPayload = {
       characterId: character.id,
       state,
       path: outputPath,
       kind: "generated",
-      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
       frameCount: validation.frameCount || spec.frames,
       fps: spec.fps,
       validationReport: validation.outputs?.report || null,
       contactSheet: validation.outputs?.contactSheet || null,
       animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || null,
-      notes: `Generated by job ${jobId}.`,
+      notes: `Generated by job ${jobId}.${prepareWarning ? ` Prepare warning: ${prepareWarning}` : ""}${lockPalette ? " Palette luminance locked to source asset." : ""}`,
     };
     const assetId = upsertAsset(assetPayload);
     syncStateFromAsset(assetPayload, assetPayload.status, validation);
     persistCatalogFromDb();
 
     updateJob(jobId, {
-      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
       outputPath,
       rawOutputPath: rawPath,
       validationReport: validation.outputs?.report || null,
-      error: validation.failures?.join("; ") || null,
+      error: technicalPass ? null : technicalIssue,
     });
     insertMessage(
       character.id,
       state,
       "assistant",
-      validation.pass
+      technicalPass
         ? `Imagem gerada e validada como asset #${assetId}: ${outputPath}`
-        : `Imagem gerada, mas falhou na validacao tecnica: ${(validation.failures || []).join("; ")}`,
+        : `Imagem gerada, mas requer revisao tecnica: ${technicalIssue}`,
       jobId,
     );
     return hydrateJob(db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId));
@@ -2554,6 +3436,7 @@ function runValidation({
     String(fps),
     "--expected-frames",
     String(expectedFrames || stateSpec(state).frames),
+    ...spriteScaleValidationArgs(),
     "--output-dir",
     outputDir,
   ]);
@@ -2620,6 +3503,13 @@ async function remoteReferencesByIds(referenceIds) {
 }
 
 async function latestApprovedAssetSupabase(characterId, stateName) {
+  const state = assertSupabase(await supabase
+    .from("states")
+    .select("status")
+    .eq("character_id", characterId)
+    .eq("state", stateName)
+    .maybeSingle());
+  if (state && state.status !== "approved") return null;
   const row = assertSupabase(await supabase
     .from("assets")
     .select("*")
@@ -2644,6 +3534,27 @@ async function requiredSourceForStateSupabase(characterId, stateName) {
     );
   }
   return sourceAsset;
+}
+
+async function resetDownstreamAfterConceptApprovalSupabase(characterId) {
+  const downstreamStates = ["idle", "run", "attack", "hit", "death"];
+  assertSupabase(await supabase.from("assets").update({
+    status: "superseded",
+    updated_at: now(),
+  }).eq("character_id", characterId).in("state", downstreamStates).neq("status", "superseded"));
+  assertSupabase(await supabase.from("jobs").update({
+    status: "superseded",
+    error: "Superseded after concept approval.",
+    updated_at: now(),
+  }).eq("character_id", characterId).in("state", downstreamStates)
+    .not("status", "eq", "superseded")
+    .not("status", "eq", "failed"));
+  for (const stateName of downstreamStates) {
+    assertSupabase(await supabase.from("states").update({
+      status: stateName === "idle" ? "planned" : "blocked_until_idle",
+      updated_at: now(),
+    }).eq("character_id", characterId).eq("state", stateName));
+  }
 }
 
 async function syncCharacterWorkflowSupabase(characterId) {
@@ -2691,17 +3602,34 @@ async function createGenerationSupabase(body) {
   if (!sourceAssetPath && requiredSource) {
     sourceAssetPath = requiredSource.path || requiredSource.storagePath;
   }
-  const references = await remoteReferencesByIds(body.referenceIds || []);
+  let references = await remoteReferencesByIds(body.referenceIds || []);
   let referencePaths = references.map((reference) => reference.path || reference.storagePath || reference.title).filter(Boolean);
   if (!referencePaths.length && Array.isArray(body.referencePaths)) {
     referencePaths = body.referencePaths.filter(Boolean);
+    references = referencePaths.map((path) => ({ path, classification: ["style reference"] }));
   }
   const requiredSourcePath = requiredSource?.path || requiredSource?.storagePath || null;
   if (requiredSourcePath && requiredSourcePath !== sourceAssetPath && !referencePaths.includes(requiredSourcePath)) {
     referencePaths.unshift(requiredSourcePath);
   }
+  const omitSourceForComposition = shouldRecomposeWithoutSource(state, instruction, sourceAssetPath);
+  const paletteReferencePath = sourceAsset
+    ? await localPathForRemoteAsset(hydrateAsset(sourceAsset))
+    : sourceAssetPath && existsSync(safeResolve(sourceAssetPath))
+      ? sourceAssetPath
+      : requiredSource
+        ? await localPathForRemoteAsset(requiredSource)
+        : null;
+  const lockPalette = shouldLockPalette(instruction, paletteReferencePath);
 
-  const prompt = composePrompt({ character, state, instruction, sourceAssetPath, referencePaths });
+  const prompt = composePrompt({
+    character,
+    state,
+    instruction,
+    sourceAssetPath: omitSourceForComposition ? null : sourceAssetPath,
+    referencePaths,
+    references,
+  });
   const jobId = await insertJobSupabase({ characterId: character.id, state, instruction, prompt, sourceAssetPath });
   await insertMessageSupabase(character.id, state, "user", instruction, jobId);
 
@@ -2721,14 +3649,12 @@ async function createGenerationSupabase(body) {
   }
 
   const imagePaths = [];
-  if (sourceAsset) {
-    const localSource = await localPathForRemoteAsset(hydrateAsset(sourceAsset));
-    if (localSource) imagePaths.push(localSource);
-  } else if (body.sourceAssetPath && existsSync(safeResolve(body.sourceAssetPath))) {
+  if (sourceAsset && !omitSourceForComposition) {
+    if (paletteReferencePath) imagePaths.push(paletteReferencePath);
+  } else if (!omitSourceForComposition && body.sourceAssetPath && existsSync(safeResolve(body.sourceAssetPath))) {
     imagePaths.push(body.sourceAssetPath);
-  } else if (requiredSource) {
-    const localSource = await localPathForRemoteAsset(requiredSource);
-    if (localSource) imagePaths.push(localSource);
+  } else if (!omitSourceForComposition && requiredSource) {
+    if (paletteReferencePath) imagePaths.push(paletteReferencePath);
   }
   for (const reference of references) {
     if (reference.path && existsSync(safeResolve(reference.path))) {
@@ -2739,6 +3665,11 @@ async function createGenerationSupabase(body) {
         reference.storagePath,
         `.cache/supabase/${reference.storagePath}`,
       ));
+    }
+  }
+  for (const referencePath of referencePaths) {
+    if (referencePath && existsSync(safeResolve(referencePath)) && !imagePaths.includes(referencePath)) {
+      imagePaths.push(referencePath);
     }
   }
 
@@ -2767,8 +3698,12 @@ async function createGenerationSupabase(body) {
       "16",
       "--expected-feet-y",
       "236",
+      ...spriteCleanupPrepareArgs(),
+      ...spriteScalePrepareArgs(),
     ]);
     if (prepare.code !== 0) throw new Error(`Prepare failed: ${prepare.stderr || prepare.stdout}`);
+    const prepareWarning = prepareWarningFromResult(prepare);
+    if (lockPalette) lockSpritePalette(outputLocalPath, paletteReferencePath);
 
     const validation = runValidation({
       input: outputLocalPath,
@@ -2780,6 +3715,11 @@ async function createGenerationSupabase(body) {
       expectedFrames: spec.frames,
       outputDir: `.cache/supabase/previews/${jobId}`,
     });
+    const technicalPass = validation.pass && !prepareWarning;
+    const technicalIssue = [
+      prepareWarning,
+      validation.pass ? null : validationFailureMessage(validation),
+    ].filter(Boolean).join(" ");
 
     const mainStorage = await uploadLocalFile(outputLocalPath, `assets/${character.id}/${state}/job-${jobId}.png`);
     const rawStorage = await uploadLocalFile(rawLocalPath, `raw/${character.id}/${state}/job-${jobId}-raw.png`);
@@ -2793,31 +3733,31 @@ async function createGenerationSupabase(body) {
       storagePath: mainStorage.storagePath,
       publicUrl: mainStorage.publicUrl,
       kind: "generated",
-      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
       frameCount: validation.frameCount || spec.frames,
       fps: spec.fps,
       validationReport: uploadedOutputs.report || null,
       contactSheet: uploadedOutputs.contactSheet || null,
       animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || null,
-      notes: `Generated by Supabase job ${jobId}.`,
+      notes: `Generated by Supabase job ${jobId}.${prepareWarning ? ` Prepare warning: ${prepareWarning}` : ""}${lockPalette ? " Palette luminance locked to source asset." : ""}`,
     };
     const assetId = await upsertAssetSupabase(assetPayload);
     await syncStateFromAssetSupabase(assetPayload, assetPayload.status, validation);
 
     await updateJobSupabase(jobId, {
-      status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+      status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
       outputPath: mainStorage.storagePath,
       rawOutputPath: rawStorage.storagePath,
       validationReport: uploadedOutputs.report || null,
-      error: validation.failures?.join("; ") || null,
+      error: technicalPass ? null : technicalIssue,
     });
     await insertMessageSupabase(
       character.id,
       state,
       "assistant",
-      validation.pass
+      technicalPass
         ? `Imagem gerada, enviada ao Supabase Storage e validada como asset #${assetId}.`
-        : `Imagem enviada ao Supabase Storage, mas falhou na validacao tecnica: ${(validation.failures || []).join("; ")}`,
+        : `Imagem enviada ao Supabase Storage, mas requer revisao tecnica: ${technicalIssue}`,
       jobId,
     );
     await persistCatalogFromSupabase();
@@ -2847,9 +3787,11 @@ async function validateAssetSupabase(assetId) {
     outputDir: `.cache/supabase/validation/${assetId}`,
   });
   const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${asset.characterId}/${asset.state}/asset-${assetId}`);
+  const prepareWarning = prepareWarningFromNotes(asset.notes);
+  const technicalPass = validation.pass && !prepareWarning;
   const assetPayload = {
     ...asset,
-    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
     frameCount: validation.frameCount || asset.frameCount || spec.frames,
     fps: asset.fps || spec.fps,
     validationReport: uploadedOutputs.report || asset.validationReport,
@@ -2870,7 +3812,7 @@ async function validateAssetSupabase(assetId) {
   return validation;
 }
 
-async function approveAssetSupabase(assetId) {
+async function approveAssetSupabase(assetId, allowValidationFailure = false) {
   const row = assertSupabase(await supabase.from("assets").select("*").eq("id", assetId).maybeSingle());
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
@@ -2888,8 +3830,8 @@ async function approveAssetSupabase(assetId) {
     expectedFrames: spec.frames,
     outputDir: `.cache/supabase/approval/${assetId}`,
   });
-  if (!validation.pass) {
-    throw Object.assign(new Error(`Asset falhou na validacao: ${(validation.failures || []).join("; ")}`), { statusCode: 400 });
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`Asset falhou na validacao: ${validationFailureMessage(validation)}`), { statusCode: 400 });
   }
   const uploadedOutputs = await uploadValidationOutputs(validation, `previews/${asset.characterId}/${asset.state}/asset-${assetId}`);
   const runtimeLocalPath = validation.outputs?.runtimeSheet && existsSync(safeResolve(validation.outputs.runtimeSheet))
@@ -2900,6 +3842,7 @@ async function approveAssetSupabase(assetId) {
     asset.storagePath || `assets/${asset.characterId}/${asset.state}/asset-${assetId}.png`,
   );
   const exportStorage = await uploadLocalFile(runtimeLocalPath, `exports/${asset.characterId}/${asset.state}-runtime.png`);
+  const manualApprovalReason = assetTechnicalIssue(asset, validation);
   const assetPayload = {
     ...asset,
     status: "approved",
@@ -2912,6 +3855,9 @@ async function approveAssetSupabase(assetId) {
     contactSheet: uploadedOutputs.contactSheet || asset.contactSheet,
     animatedPreview: uploadedOutputs.animatedPreviewUpscaled || uploadedOutputs.animatedPreview || asset.animatedPreview,
     exportPath: exportStorage.storagePath,
+    notes: allowValidationFailure
+      ? `${asset.notes || ""} Aceito manualmente apesar do alerta tecnico: ${manualApprovalReason}`.trim()
+      : asset.notes,
   };
 
   assertSupabase(await supabase.from("assets").update({
@@ -2925,6 +3871,7 @@ async function approveAssetSupabase(assetId) {
     contact_sheet: assetPayload.contactSheet,
     animated_preview: assetPayload.animatedPreview,
     export_path: assetPayload.exportPath,
+    notes: assetPayload.notes,
     updated_at: now(),
   }).eq("id", assetId));
 
@@ -2941,14 +3888,12 @@ async function approveAssetSupabase(assetId) {
     validation_report: assetPayload.validationReport,
     contact_sheet: assetPayload.contactSheet,
     animated_preview: assetPayload.animatedPreview,
+    notes: assetPayload.notes,
     updated_at: now(),
   }, { onConflict: "character_id,state" }));
 
   if (asset.state === "concept") {
-    assertSupabase(await supabase.from("states").update({
-      status: "planned",
-      updated_at: now(),
-    }).eq("character_id", asset.characterId).eq("state", "idle").like("status", "blocked_%"));
+    await resetDownstreamAfterConceptApprovalSupabase(asset.characterId);
   }
   if (asset.state === "idle") {
     for (const nextState of ["run", "attack", "hit", "death"]) {
@@ -2978,9 +3923,11 @@ function validateAsset(assetId) {
     fps: asset.fps || spec.fps,
     expectedFrames: spec.frames,
   });
+  const prepareWarning = prepareWarningFromNotes(asset.notes);
+  const technicalPass = validation.pass && !prepareWarning;
   const assetPayload = {
     ...asset,
-    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    status: technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed",
     frameCount: validation.frameCount || asset.frameCount || spec.frames,
     fps: asset.fps || spec.fps,
     validationReport: validation.outputs?.report || null,
@@ -3006,7 +3953,7 @@ function validateAsset(assetId) {
   return validation;
 }
 
-function approveAsset(assetId) {
+function approveAsset(assetId, allowValidationFailure = false) {
   const row = db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId);
   if (!row) throw Object.assign(new Error("Asset not found."), { statusCode: 404 });
   const asset = hydrateAsset(row);
@@ -3020,13 +3967,14 @@ function approveAsset(assetId) {
     fps: asset.fps || spec.fps,
     expectedFrames: spec.frames,
   });
-  if (!validation.pass) {
-    throw Object.assign(new Error(`Asset falhou na validacao: ${(validation.failures || []).join("; ")}`), { statusCode: 400 });
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`Asset falhou na validacao: ${validationFailureMessage(validation)}`), { statusCode: 400 });
   }
   const runtimeSource = validation?.outputs?.runtimeSheet || asset.path;
   const exportPath = `art-pipeline/exports/${asset.characterId}/${asset.state}-runtime.png`;
   mkdirSync(resolve(safeResolve(exportPath), ".."), { recursive: true });
   copyFileSync(safeResolve(runtimeSource), safeResolve(exportPath));
+  const manualApprovalReason = assetTechnicalIssue(asset, validation);
   const assetPayload = {
     ...asset,
     status: "approved",
@@ -3036,11 +3984,14 @@ function approveAsset(assetId) {
     contactSheet: validation.outputs?.contactSheet || asset.contactSheet || null,
     animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || asset.animatedPreview || null,
     exportPath,
+    notes: allowValidationFailure
+      ? `${asset.notes || ""} Aceito manualmente apesar do alerta tecnico: ${manualApprovalReason}`.trim()
+      : asset.notes,
   };
 
   db.prepare(`
     UPDATE assets
-    SET status='approved', frame_count=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, export_path=?, updated_at=?
+    SET status='approved', frame_count=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, export_path=?, notes=?, updated_at=?
     WHERE id=?
   `).run(
     assetPayload.frameCount,
@@ -3049,12 +4000,13 @@ function approveAsset(assetId) {
     assetPayload.contactSheet,
     assetPayload.animatedPreview,
     assetPayload.exportPath,
+    assetPayload.notes,
     now(),
     assetId,
   );
   db.prepare(`
     UPDATE states
-    SET status='approved', path=?, frames=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, updated_at=?
+    SET status='approved', path=?, frames=?, fps=?, validation_report=?, contact_sheet=?, animated_preview=?, notes=?, updated_at=?
     WHERE character_id=? AND state=?
   `).run(
     assetPayload.path,
@@ -3063,14 +4015,14 @@ function approveAsset(assetId) {
     assetPayload.validationReport,
     assetPayload.contactSheet,
     assetPayload.animatedPreview,
+    assetPayload.notes,
     now(),
     asset.characterId,
     asset.state,
   );
 
   if (asset.state === "concept") {
-    db.prepare("UPDATE states SET status='planned', updated_at=? WHERE character_id=? AND state='idle' AND status LIKE 'blocked_%'")
-      .run(now(), asset.characterId);
+    resetDownstreamAfterConceptApproval(asset.characterId);
   }
   if (asset.state === "idle") {
     for (const state of ["run", "attack", "hit", "death"]) {
@@ -3082,6 +4034,294 @@ function approveAsset(assetId) {
   syncCharacterWorkflow(asset.characterId);
   persistCatalogFromDb();
   return hydrateAsset(db.prepare("SELECT * FROM assets WHERE id = ?").get(assetId));
+}
+
+function itemIconPrompt(item, instruction, referenceCount = 0) {
+  return [
+    ITEM_ICON_BASE_PROMPT,
+    "Create exactly one complete item object, centered inside a square canvas with a generous transparent safe margin of at least 48 pixels on every side.",
+    "The object must be fully visible, not cropped, with no ground plane, cast shadow, checkerboard, border, watermark, UI, hand, character or extra objects.",
+    "Use crisp readable shapes, controlled edges and a coherent medieval fantasy RPG icon rendering. The transparent background must be real alpha, not a black, white or checkerboard fill.",
+    `Item key: ${item.itemKey}. Name: ${item.name}. Class: ${item.itemClass || "shared"}. Family: ${item.family || "shared"}. Slot: ${item.slot || "item"}. Phase range: ${item.phaseRange || "-"}. Effect: ${item.effect || "none"}.`,
+    `Visual design from the catalog: ${item.visualPrompt || "Use a simple readable design appropriate to the item name and slot."}`,
+    instruction ? `User correction or additional direction: ${instruction}` : "Generate the first production version of this icon.",
+    referenceCount ? `Attached images are STYLE ONLY references. Copy rendering language, outline, palette discipline and material readability, never their characters or objects.` : "No character identity is needed; this is an isolated item icon.",
+  ].join("\n");
+}
+
+function localItemIconRecord(itemKey) {
+  const row = db.prepare("SELECT * FROM item_icons WHERE item_key = ?").get(itemKey);
+  return row ? hydrateItemIcon(row) : null;
+}
+
+async function remoteItemIconRecord(itemKey) {
+  const row = assertSupabase(await supabase.from("item_icons").select("*").eq("item_key", itemKey).maybeSingle());
+  return row ? hydrateItemIcon(row) : null;
+}
+
+async function localPathForRemoteItemIcon(item) {
+  if (item.path && existsSync(safeResolve(item.path))) return item.path;
+  if (!item.storagePath) return null;
+  return downloadStorageFile(
+    item.storageBucket || SUPABASE_BUCKET,
+    item.storagePath,
+    `.cache/supabase/${item.storagePath}`,
+  );
+}
+
+function itemIconReferencePathsLocal(referenceIds) {
+  if (!Array.isArray(referenceIds) || !referenceIds.length) return [];
+  const placeholders = referenceIds.map(() => "?").join(",");
+  return db.prepare(`SELECT * FROM references_gallery WHERE id IN (${placeholders}) AND active = 1`)
+    .all(...referenceIds.map(Number))
+    .map(hydrateReference)
+    .map((reference) => reference.path)
+    .filter((path) => path && existsSync(safeResolve(path)));
+}
+
+async function itemIconReferencePathsSupabase(referenceIds) {
+  const references = await remoteReferencesByIds(referenceIds || []);
+  const paths = [];
+  for (const reference of references) {
+    if (reference.path && existsSync(safeResolve(reference.path))) paths.push(reference.path);
+    else if (reference.storagePath) {
+      paths.push(await downloadStorageFile(
+        reference.storageBucket || SUPABASE_BUCKET,
+        reference.storagePath,
+        `.cache/supabase/${reference.storagePath}`,
+      ));
+    }
+  }
+  return paths;
+}
+
+function prepareItemIcon(input, output) {
+  const result = runPython([
+    "art-pipeline/tools/prepare_item_icon.py",
+    "--input", input,
+    "--output", output,
+    "--canvas-size", ITEM_ICON_CANVAS_SIZE,
+    "--min-margin", String(ITEM_ICON_MIN_MARGIN),
+    "--background-tolerance", String(SPRITE_BACKGROUND_TOLERANCE),
+    "--contour-radius", String(Math.min(1, SPRITE_CONTOUR_RADIUS)),
+    "--background-color", SPRITE_BACKGROUND_COLOR,
+  ]);
+  if (result.code !== 0) throw new Error(`Prepare icon failed: ${result.stderr || result.stdout}`);
+  return result.stdout.trim();
+}
+
+function runItemIconValidation(input, outputDir) {
+  const result = runPython([
+    "art-pipeline/tools/validate_item_icon.py",
+    "--input", input,
+    "--output-dir", outputDir,
+    "--min-margin", String(Math.max(32, ITEM_ICON_MIN_MARGIN - 8)),
+  ]);
+  const reportMatch = result.stdout.match(/\{[\s\S]*\}\s*$/);
+  if (!reportMatch) throw new Error(`Icon validation did not return JSON. ${result.stderr || result.stdout}`);
+  return JSON.parse(reportMatch[0]);
+}
+
+function itemIconTechnicalIssue(validation) {
+  return validation?.warnings?.join("; ") || "Falha na validacao tecnica do icone.";
+}
+
+function itemIconPaths(itemKey, jobId, remote = false) {
+  const root = packageSlug(itemKey);
+  if (remote) {
+    return {
+      raw: `.cache/supabase/item-icons/${root}/job-${jobId}-raw.png`,
+      output: `.cache/supabase/item-icons/${root}/job-${jobId}.png`,
+      reportDir: `.cache/supabase/item-icons/${root}/validation-${jobId}`,
+    };
+  }
+  return {
+    raw: `art-pipeline/item-icons/${root}/job-${jobId}-raw.png`,
+    output: `art-pipeline/item-icons/${root}/job-${jobId}.png`,
+    reportDir: `art-pipeline/item-icons/${root}/validation-${jobId}`,
+  };
+}
+
+function createItemIconJobPayload(item, instruction, prompt, sourceItemKey) {
+  return {
+    itemKey: item.itemKey,
+    status: "queued",
+    instruction,
+    prompt,
+    sourceItemKey: sourceItemKey || null,
+  };
+}
+
+async function createItemIconGenerationLocal(body) {
+  const itemKey = String(body.itemKey || "").trim();
+  const item = localItemIconRecord(itemKey);
+  if (!item) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  const instruction = String(body.instruction || "").trim();
+  const sourceItemKey = String(body.sourceItemKey || "").trim() || null;
+  const sourceItem = sourceItemKey ? localItemIconRecord(sourceItemKey) : null;
+  const sourcePath = sourceItem?.path && existsSync(safeResolve(sourceItem.path)) ? sourceItem.path : null;
+  const referencePaths = itemIconReferencePathsLocal(body.referenceIds || []);
+  const prompt = itemIconPrompt(item, instruction, referencePaths.length);
+  const jobId = insertItemIconJobLocal(createItemIconJobPayload(item, instruction, prompt, sourceItemKey));
+  updateItemIconLocal(itemKey, { status: "generating" });
+
+  if (!process.env.OPENAI_API_KEY) {
+    updateItemIconJobLocal(jobId, { status: "awaiting_api_key", error: "OPENAI_API_KEY is not configured." });
+    updateItemIconLocal(itemKey, { status: item.status });
+    return hydrateItemIconJob(db.prepare("SELECT * FROM item_icon_jobs WHERE id = ?").get(jobId));
+  }
+
+  updateItemIconJobLocal(jobId, { status: "running" });
+  try {
+    const imagePaths = [...(sourcePath ? [sourcePath] : []), ...referencePaths];
+    const imageBuffer = await callOpenAIImage({ prompt, imagePaths, size: ITEM_ICON_GENERATION_SIZE });
+    const paths = itemIconPaths(itemKey, jobId);
+    mkdirSync(resolve(safeResolve(paths.raw), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(paths.output), ".."), { recursive: true });
+    writeFileSync(safeResolve(paths.raw), imageBuffer);
+    prepareItemIcon(paths.raw, paths.output);
+    const lockPalette = shouldLockPalette(instruction, sourcePath);
+    if (lockPalette) lockSpritePalette(paths.output, sourcePath);
+    const validation = runItemIconValidation(paths.output, paths.reportDir);
+    const technicalPass = Boolean(validation.pass);
+    const status = technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed";
+    updateItemIconLocal(itemKey, {
+      status,
+      version: item.version + 1,
+      path: paths.output,
+      rawPath: paths.raw,
+      validationReport: validation.outputs?.report || null,
+      notes: `Gerado pelo job ${jobId}.${lockPalette ? " Paleta preservada da versao anterior." : ""}`,
+    });
+    updateItemIconJobLocal(jobId, {
+      status,
+      outputPath: paths.output,
+      rawOutputPath: paths.raw,
+      validationReport: validation.outputs?.report || null,
+      error: technicalPass ? null : itemIconTechnicalIssue(validation),
+    });
+  } catch (error) {
+    updateItemIconLocal(itemKey, { status: "failed" });
+    updateItemIconJobLocal(jobId, { status: "failed", error: error.message });
+  }
+  return hydrateItemIconJob(db.prepare("SELECT * FROM item_icon_jobs WHERE id = ?").get(jobId));
+}
+
+async function createItemIconGenerationSupabase(body) {
+  const itemKey = String(body.itemKey || "").trim();
+  const item = await remoteItemIconRecord(itemKey);
+  if (!item) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  const instruction = String(body.instruction || "").trim();
+  const sourceItemKey = String(body.sourceItemKey || "").trim() || null;
+  const sourceItem = sourceItemKey ? await remoteItemIconRecord(sourceItemKey) : null;
+  const sourcePath = sourceItem ? await localPathForRemoteItemIcon(sourceItem) : null;
+  const referencePaths = await itemIconReferencePathsSupabase(body.referenceIds || []);
+  const prompt = itemIconPrompt(item, instruction, referencePaths.length);
+  const jobId = await insertItemIconJobSupabase(createItemIconJobPayload(item, instruction, prompt, sourceItemKey));
+  await updateItemIconSupabase(itemKey, { status: "generating" });
+
+  if (!process.env.OPENAI_API_KEY) {
+    await updateItemIconJobSupabase(jobId, { status: "awaiting_api_key", error: "OPENAI_API_KEY is not configured." });
+    await updateItemIconSupabase(itemKey, { status: item.status });
+    return hydrateItemIconJob(assertSupabase(await supabase.from("item_icon_jobs").select("*").eq("id", jobId).single()));
+  }
+
+  await updateItemIconJobSupabase(jobId, { status: "running" });
+  try {
+    const imageBuffer = await callOpenAIImage({
+      prompt,
+      imagePaths: [...(sourcePath ? [sourcePath] : []), ...referencePaths],
+      size: ITEM_ICON_GENERATION_SIZE,
+    });
+    const paths = itemIconPaths(itemKey, jobId, true);
+    mkdirSync(resolve(safeResolve(paths.raw), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(paths.output), ".."), { recursive: true });
+    writeFileSync(safeResolve(paths.raw), imageBuffer);
+    prepareItemIcon(paths.raw, paths.output);
+    const lockPalette = shouldLockPalette(instruction, sourcePath);
+    if (lockPalette) lockSpritePalette(paths.output, sourcePath);
+    const validation = runItemIconValidation(paths.output, paths.reportDir);
+    const technicalPass = Boolean(validation.pass);
+    const status = technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed";
+    const mainStorage = await uploadLocalFile(paths.output, `item-icons/${packageSlug(itemKey)}/job-${jobId}.png`);
+    const rawStorage = await uploadLocalFile(paths.raw, `item-icons/${packageSlug(itemKey)}/raw/job-${jobId}.png`);
+    const reportStorage = validation.outputs?.report
+      ? await uploadLocalFile(validation.outputs.report, `item-icons/${packageSlug(itemKey)}/reports/job-${jobId}.json`)
+      : null;
+    await updateItemIconSupabase(itemKey, {
+      status,
+      version: item.version + 1,
+      path: paths.output,
+      storageBucket: mainStorage.storageBucket,
+      storagePath: mainStorage.storagePath,
+      publicUrl: mainStorage.publicUrl,
+      rawPath: rawStorage.storagePath,
+      validationReport: reportStorage?.storagePath || null,
+      notes: `Gerado pelo job ${jobId}.${lockPalette ? " Paleta preservada da versao anterior." : ""}`,
+    });
+    await updateItemIconJobSupabase(jobId, {
+      status,
+      outputPath: mainStorage.storagePath,
+      rawOutputPath: rawStorage.storagePath,
+      validationReport: reportStorage?.storagePath || null,
+      error: technicalPass ? null : itemIconTechnicalIssue(validation),
+    });
+  } catch (error) {
+    await updateItemIconSupabase(itemKey, { status: "failed" });
+    await updateItemIconJobSupabase(jobId, { status: "failed", error: error.message });
+  }
+  return hydrateItemIconJob(assertSupabase(await supabase.from("item_icon_jobs").select("*").eq("id", jobId).single()));
+}
+
+async function validateItemIconLocal(itemKey) {
+  const item = localItemIconRecord(itemKey);
+  if (!item) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  if (!item.path || !existsSync(safeResolve(item.path))) throw Object.assign(new Error("Arquivo do icone nao encontrado."), { statusCode: 400 });
+  const validation = runItemIconValidation(item.path, `art-pipeline/item-icons/${packageSlug(itemKey)}/manual-validation`);
+  await updateItemIconLocal(itemKey, {
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    validationReport: validation.outputs?.report || item.validationReport,
+  });
+  return validation;
+}
+
+async function validateItemIconSupabase(itemKey) {
+  const item = await remoteItemIconRecord(itemKey);
+  if (!item) throw Object.assign(new Error("Item icon not found."), { statusCode: 404 });
+  const localPath = await localPathForRemoteItemIcon(item);
+  if (!localPath) throw Object.assign(new Error("Arquivo do icone nao esta disponivel no Storage."), { statusCode: 400 });
+  const validation = runItemIconValidation(localPath, `.cache/supabase/item-icons/${packageSlug(itemKey)}/manual-validation`);
+  const report = validation.outputs?.report
+    ? await uploadLocalFile(validation.outputs.report, `item-icons/${packageSlug(itemKey)}/reports/manual.json`)
+    : null;
+  await updateItemIconSupabase(itemKey, {
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    validationReport: report?.storagePath || item.validationReport,
+  });
+  return validation;
+}
+
+async function approveItemIconLocal(itemKey, allowValidationFailure = false) {
+  const validation = await validateItemIconLocal(itemKey);
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`Icone falhou na validacao: ${itemIconTechnicalIssue(validation)}`), { statusCode: 400 });
+  }
+  return updateItemIconLocal(itemKey, {
+    status: "approved",
+    notes: allowValidationFailure ? "Aprovado manualmente apesar da falha tecnica." : localItemIconRecord(itemKey).notes,
+  });
+}
+
+async function approveItemIconSupabase(itemKey, allowValidationFailure = false) {
+  const validation = await validateItemIconSupabase(itemKey);
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`Icone falhou na validacao: ${itemIconTechnicalIssue(validation)}`), { statusCode: 400 });
+  }
+  const item = await remoteItemIconRecord(itemKey);
+  return updateItemIconSupabase(itemKey, {
+    status: "approved",
+    notes: allowValidationFailure ? "Aprovado manualmente apesar da falha tecnica." : item.notes,
+  });
 }
 
 function persistCatalogFromDb() {
@@ -3242,6 +4482,45 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/item-icons/template.csv") {
+    sendCsv(res, "modelo-item-icons-dream-path.csv", itemIconTemplateCsv());
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/item-icons/import-csv") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await importItemIconsFromCsvSupabase(body.csv)
+      : importItemIconsFromCsv(body.csv));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/item-icons/generate") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await createItemIconGenerationSupabase(body)
+      : await createItemIconGenerationLocal(body));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/item-icons/validate") {
+    const body = await parseBody(req);
+    const itemKey = String(body.itemKey || "").trim();
+    sendJson(res, 200, shouldUseSupabase()
+      ? await validateItemIconSupabase(itemKey)
+      : await validateItemIconLocal(itemKey));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/item-icons/approve") {
+    const body = await parseBody(req);
+    const itemKey = String(body.itemKey || "").trim();
+    sendJson(res, 200, shouldUseSupabase()
+      ? await approveItemIconSupabase(itemKey, body.allowValidationFailure === true)
+      : await approveItemIconLocal(itemKey, body.allowValidationFailure === true));
+    return;
+  }
+
   const characterExportZip = url.pathname.match(/^\/api\/characters\/([^/]+)\/export\.zip$/);
   if (req.method === "GET" && characterExportZip) {
     const include = url.searchParams.get("include") === "all" ? "all" : "approved";
@@ -3308,6 +4587,15 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const slowAssetPreview = url.pathname.match(/^\/api\/assets\/(\d+)\/preview-slow\.gif$/);
+  if (req.method === "GET" && slowAssetPreview) {
+    const requestedFps = Number.parseInt(url.searchParams.get("fps") || "2", 10);
+    const fps = Number.isFinite(requestedFps) ? Math.min(8, Math.max(1, requestedFps)) : 2;
+    const outputPath = await createSlowAssetPreview(Number(slowAssetPreview[1]), fps);
+    serveFile(res, safeResolve(outputPath));
+    return;
+  }
+
   const referencePatch = url.pathname.match(/^\/api\/references\/(\d+)$/);
   if (req.method === "PATCH" && referencePatch) {
     sendJson(res, 200, shouldUseSupabase()
@@ -3333,9 +4621,10 @@ async function handleApi(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/api/assets/approve") {
     const body = await parseBody(req);
+    const allowValidationFailure = body.allowValidationFailure === true;
     sendJson(res, 200, shouldUseSupabase()
-      ? await approveAssetSupabase(Number(body.assetId))
-      : approveAsset(Number(body.assetId)));
+      ? await approveAssetSupabase(Number(body.assetId), allowValidationFailure)
+      : approveAsset(Number(body.assetId), allowValidationFailure));
     return;
   }
 

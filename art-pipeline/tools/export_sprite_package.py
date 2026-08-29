@@ -122,9 +122,14 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
     character = spec["character"]
     master_size = parse_size(character.get("masterFrame"), (256, 256))
     runtime_size = parse_size(character.get("runtimeFrame"), (128, 128))
+    character_folder = safe_slug(
+        str(spec.get("runtimeFolder") or character.get("id") or character.get("displayName") or "character"),
+        "character",
+    )
     package_files: list[dict[str, str]] = []
     manifest_states: list[dict[str, Any]] = []
     manifest_references: list[dict[str, Any]] = []
+    runtime_asset_states: list[dict[str, Any]] = []
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -137,6 +142,7 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
 
             files: list[dict[str, str]] = []
             master_frame_images: list[Image.Image] = []
+            runtime_frame_images: list[Image.Image] = []
             if add_existing_file(
                 archive,
                 state.get("masterLocalPath"),
@@ -170,7 +176,8 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
                 runtime_frames = write_frames(archive, runtime_frame_images, f"states/{state_name}/frames-runtime")
                 state_manifest["frames"]["runtime"] = runtime_frames
                 package_files.extend({"role": "runtimeFrame", "path": path} for path in runtime_frames)
-            elif master_frame_images:
+
+            if not runtime_frame_images and master_frame_images:
                 runtime_frame_images = [
                     frame.resize(runtime_size, Image.Resampling.NEAREST)
                     for frame in master_frame_images
@@ -182,6 +189,36 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
                 runtime_frames = write_frames(archive, runtime_frame_images, f"states/{state_name}/frames-runtime")
                 state_manifest["frames"]["runtime"] = runtime_frames
                 package_files.extend({"role": "runtimeFrame", "path": path} for path in runtime_frames)
+
+            direct_sheet_path = f"{character_folder}/{state_name}.png"
+            direct_frame_folder = f"{character_folder}/frames/{state_name}"
+            direct_frame_paths: list[str] = []
+            if runtime_frame_images:
+                save_horizontal_sheet(archive, runtime_frame_images, runtime_size, direct_sheet_path)
+                package_files.append({"role": "runtimeAssetSheet", "path": direct_sheet_path})
+                direct_frame_paths = write_frames(archive, runtime_frame_images, direct_frame_folder)
+                package_files.extend({"role": "runtimeAssetFrame", "path": path} for path in direct_frame_paths)
+            elif add_existing_file(
+                archive,
+                state.get("runtimeLocalPath"),
+                direct_sheet_path,
+                package_files,
+                "runtimeAssetSheet",
+            ):
+                direct_frame_paths = []
+
+            if direct_sheet_path in {item["path"] for item in package_files}:
+                state_manifest["runtimeAssets"] = {
+                    "sheet": direct_sheet_path,
+                    "frames": direct_frame_paths,
+                }
+                runtime_asset_states.append({
+                    "state": state_name,
+                    "sheet": direct_sheet_path,
+                    "frames": direct_frame_paths,
+                    "frameCount": len(runtime_frame_images) or expected_frames,
+                    "fps": int(state.get("fps") or 0),
+                })
 
             optional_files = [
                 ("contactSheetLocalPath", "preview-contact.png", "contactSheet"),
@@ -207,6 +244,17 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
                 package_files.extend(files)
             manifest_references.append(reference_manifest)
 
+        runtime_manifest_path = f"{character_folder}/manifest.json"
+        runtime_manifest = {
+            "schemaVersion": 1,
+            "characterId": character.get("id"),
+            "displayName": character.get("displayName"),
+            "frameSize": list(runtime_size),
+            "states": runtime_asset_states,
+        }
+        archive.writestr(runtime_manifest_path, json.dumps(runtime_manifest, ensure_ascii=False, indent=2))
+        package_files.append({"role": "runtimeAssetManifest", "path": runtime_manifest_path})
+
         manifest = {
             "schemaVersion": 1,
             "exportedAt": spec.get("exportedAt") or datetime.now(UTC).isoformat(),
@@ -215,6 +263,11 @@ def build_package(spec: dict[str, Any], output: Path) -> dict[str, Any]:
             "character": character,
             "states": manifest_states,
             "references": manifest_references,
+            "runtimeAssets": {
+                "folder": character_folder,
+                "frameSize": list(runtime_size),
+                "states": runtime_asset_states,
+            },
             "packageFiles": package_files,
         }
         if spec.get("supabase"):

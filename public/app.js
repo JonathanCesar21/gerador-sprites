@@ -5,7 +5,10 @@ const state = {
   reviewState: "idle",
   busy: false,
   pendingDeleteCharacterId: null,
+  editingCharacterId: null,
   correctionAssetId: null,
+  selectedItemKey: null,
+  iconFilters: { query: "", itemClass: "", family: "", slot: "" },
   pendingGeneration: null,
   operation: null,
 };
@@ -99,6 +102,22 @@ function activeReferenceIds(characterId) {
     .map((reference) => reference.id);
 }
 
+function itemIcons() {
+  return state.data?.itemIcons || [];
+}
+
+function itemIconJobs(itemKey) {
+  return (state.data?.itemIconJobs || []).filter((job) => job.itemKey === itemKey);
+}
+
+function selectedItemIcon() {
+  return itemIcons().find((item) => item.itemKey === state.selectedItemKey) || itemIcons()[0] || null;
+}
+
+function itemIconUrl(item) {
+  return item?.iconUrl || item?.url || (item?.path ? mediaUrl(item.path) : "");
+}
+
 function stateRecord(character, stateName) {
   return statesFor(character.id).find((item) => item.state === stateName) || {
     characterId: character.id,
@@ -134,7 +153,12 @@ function latestReviewableAsset(characterId, stateName) {
 }
 
 function hasExportableAssets(characterId) {
-  return assetsFor(characterId).some((asset) => asset.status === "approved")
+  const approvedStates = new Set(
+    statesFor(characterId)
+      .filter((item) => item.status === "approved")
+      .map((item) => item.state),
+  );
+  return assetsFor(characterId).some((asset) => asset.status === "approved" && approvedStates.has(asset.state))
     || statesFor(characterId).some((item) => item.status === "approved" && (item.path || item.storagePath));
 }
 
@@ -143,7 +167,7 @@ function renderExportCharacterButton(character, className = "small-button") {
   const active = operationMatches("export_character", character.id);
   const disabled = state.busy || !exportable;
   const title = exportable
-    ? "Baixa um ZIP com sheets, frames separados, previews e manifest.json."
+    ? "Baixa um ZIP com references, states e a pasta do personagem pronta para src/assets."
     : "Aprove ao menos um asset antes de exportar.";
   return `<button class="${className}" data-export-character="${escapeHtml(character.id)}" ${disabledAttr(disabled)} title="${escapeHtml(title)}">${spinnerLabel(active, "Exportar pacote", "Exportando...")}</button>`;
 }
@@ -244,16 +268,21 @@ async function downloadCharacterPackage(characterId) {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
+  link.rel = "noopener";
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // Give the browser time to start the download before releasing the blob URL.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 async function refreshData() {
   state.data = await api("/api/bootstrap");
   if (!state.selectedCharacterId && state.data.characters[0]) {
     state.selectedCharacterId = state.data.characters[0].id;
+  }
+  if (!state.selectedItemKey && state.data.itemIcons?.[0]) {
+    state.selectedItemKey = state.data.itemIcons[0].itemKey;
   }
   renderShell();
   render();
@@ -286,6 +315,7 @@ function renderShell() {
       ${escapeHtml(character.displayName)}
     </option>
   `).join("");
+  characterSelect.hidden = state.view === "icons";
 }
 
 function setTitle(title, subtitle = "") {
@@ -302,6 +332,7 @@ function render() {
   if (state.view === "review") renderReview();
   if (state.view === "references") renderReferences();
   if (state.view === "jobs") renderJobs();
+  if (state.view === "icons") renderItemIcons();
   app.toggleAttribute("aria-busy", state.busy);
   if (state.operation) {
     app.insertAdjacentHTML("afterbegin", renderOperationNotice(state.operation));
@@ -406,6 +437,11 @@ function renderDashboard() {
 }
 
 function renderCharacters() {
+  const editingCharacter = state.data.characters.find((character) => character.id === state.editingCharacterId) || null;
+  const formId = editingCharacter ? "editCharacterForm" : "newCharacterForm";
+  const tierValue = editingCharacter?.tier || "common";
+  const tierOptions = ["base", "especializacao", "common", "elite", "boss"];
+  if (tierValue && !tierOptions.includes(tierValue)) tierOptions.push(tierValue);
   setTitle("Personagens", "Catalogo local e proximos alvos de producao");
   app.innerHTML = `
     ${supabaseNotice()}
@@ -424,18 +460,23 @@ function renderCharacters() {
         <div class="panel-body table-wrap">${renderCharactersTable()}</div>
       </section>
       <section class="panel">
-        <div class="panel-head"><h2>Novo personagem</h2></div>
-        <form id="newCharacterForm" class="panel-body form-grid">
-          <div class="field"><label>Nome</label><input name="displayName" required></div>
-          <div class="field"><label>ID tecnico</label><input name="id"></div>
-          <div class="field"><label>Familia</label><input name="family" value="goblins"></div>
-          <div class="field"><label>Funcao</label><input name="role" value="melee"></div>
-          <div class="field"><label>Tier</label><input name="tier" value="common"></div>
-          <div class="field"><label>Estagio</label><input name="firstStage" type="number" min="1" value="1"></div>
-          <div class="field wide"><label>Silhueta</label><textarea name="silhouette"></textarea></div>
-          <div class="field wide"><label>Roupa</label><input name="outfit"></div>
-          <div class="field wide"><label>Arma</label><input name="weapon"></div>
-          <div class="wide"><button class="button" type="submit" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("create_character"), "Criar", "Criando...")}</button></div>
+        <div class="panel-head">
+          <h2>${editingCharacter ? "Editar personagem" : "Novo personagem"}</h2>
+          ${editingCharacter ? `<button class="small-button" type="button" data-cancel-edit ${disabledAttr(state.busy)}>Cancelar</button>` : ""}
+        </div>
+        <form id="${formId}" class="panel-body form-grid"${editingCharacter ? ` data-character-id="${escapeHtml(editingCharacter.id)}"` : ""}>
+          <div class="field"><label>Nome</label><input name="displayName" required value="${escapeHtml(editingCharacter?.displayName || "")}"></div>
+          <div class="field"><label>ID tecnico</label><input name="id" value="${escapeHtml(editingCharacter?.id || "")}" ${editingCharacter ? "readonly" : ""}></div>
+          <div class="field"><label>Familia</label><input name="family" value="${escapeHtml(editingCharacter?.family || "goblins")}"></div>
+          <div class="field"><label>Funcao</label><input name="role" value="${escapeHtml(editingCharacter?.role || "melee")}"></div>
+          <div class="field"><label>Tier</label><select name="tier">${tierOptions.map((option) => `<option value="${escapeHtml(option)}" ${option === tierValue ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select></div>
+          <div class="field"><label>Estagio</label><input name="firstStage" type="number" min="1" value="${escapeHtml(editingCharacter?.firstStage || 1)}"></div>
+          <div class="field"><label>Direcao</label><select name="facing"><option value="right" ${editingCharacter?.facing !== "left" ? "selected" : ""}>right</option><option value="left" ${editingCharacter?.facing === "left" ? "selected" : ""}>left</option></select></div>
+          <div class="field"><label>Frame mestre</label><input name="masterFrame" value="${escapeHtml(editingCharacter?.masterFrame || "256x256")}"></div>
+          <div class="field wide"><label>Silhueta</label><textarea name="silhouette">${escapeHtml(editingCharacter?.silhouette || "")}</textarea></div>
+          <div class="field wide"><label>Roupa</label><input name="outfit" value="${escapeHtml(editingCharacter?.outfit || "")}"></div>
+          <div class="field wide"><label>Arma</label><input name="weapon" value="${escapeHtml(editingCharacter?.weapon || "")}"></div>
+          <div class="wide"><button class="button" type="submit" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches(editingCharacter ? "update_character" : "create_character", editingCharacter?.id), editingCharacter ? "Salvar alteracoes" : "Criar", editingCharacter ? "Salvando..." : "Criando...")}</button></div>
         </form>
       </section>
     </div>
@@ -445,11 +486,12 @@ function renderCharacters() {
 function renderCharactersTable() {
   return `
     <table>
-      <thead><tr><th>Personagem</th><th>Familia</th><th>Role</th><th>Status</th><th>Proximo</th><th>Acoes</th></tr></thead>
+      <thead><tr><th>Personagem</th><th>Tipo</th><th>Familia</th><th>Role</th><th>Status</th><th>Proximo</th><th>Acoes</th></tr></thead>
       <tbody>
         ${state.data.characters.map((character) => `
           <tr>
             <td><strong>${escapeHtml(character.displayName)}</strong><div class="path">${escapeHtml(character.id)}</div></td>
+            <td><span class="pill ${character.entityType === "hero" ? "ok" : "pending"}">${escapeHtml(character.entityType || "monster")}</span></td>
             <td>${escapeHtml(character.family || "-")}</td>
             <td>${escapeHtml(character.role || "-")}</td>
             <td><span class="pill ${badgeClass(character.approvalStatus)}">${escapeHtml(character.approvalStatus)}</span></td>
@@ -457,6 +499,7 @@ function renderCharactersTable() {
             <td>
               <div class="inline-controls">
                 <button class="small-button" data-select-character="${escapeHtml(character.id)}">Abrir</button>
+                <button class="small-button" data-edit-character="${escapeHtml(character.id)}">Editar</button>
                 <button class="small-button primary" data-continue-character="${escapeHtml(character.id)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("continue_character", character.id), "Continuar", "Carregando...")}</button>
                 ${renderExportCharacterButton(character)}
                 <button class="small-button primary" data-send-character-references="${escapeHtml(character.id)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("send_references", character.id), "Enviar para referencias", "Enviando...")}</button>
@@ -526,6 +569,19 @@ function renderStateJobs(jobs) {
   `;
 }
 
+function renderValidationNotice(currentState, jobs) {
+  if (currentState.status !== "validation_failed") return "";
+  const failedJob = jobs.find((job) => job.status === "validation_failed" && job.error);
+  const detail = failedJob?.error || "A ultima geracao nao atingiu a escala aparente padrao.";
+  return `
+    <div class="notice action-notice">
+      <strong>Validacao tecnica reprovada</strong>
+      <span>${escapeHtml(detail)}</span>
+      <span>Voce pode gerar novamente ou aceitar este asset manualmente para liberar os proximos estados.</span>
+    </div>
+  `;
+}
+
 function renderReview() {
   const character = selectedCharacter();
   if (!character) {
@@ -560,7 +616,11 @@ function renderReview() {
             <button class="small-button" data-continue-character="${escapeHtml(character.id)}" ${disabledAttr(nextStep.action === "blocked" || state.busy)}>${spinnerLabel(operationMatches("continue_character", character.id), "Proximo passo", "Carregando...")}</button>
           </div>
         </div>
+        ${character.entityType === "hero"
+          ? `<div class="notice action-notice"><strong>Modo heroi</strong><span>Referencias de outros personagens serao usadas somente para estilo, paleta, contorno e leitura pixel art. A identidade do heroi vem do catalogo.</span></div>`
+          : ""}
         ${blockedReason ? `<div class="notice action-notice">${escapeHtml(blockedReason)}</div>` : ""}
+        ${renderValidationNotice(currentState, jobs)}
         <div class="panel-body asset-grid">
           ${assets.map(renderAssetCard).join("") || `<div class="empty">Sem assets para este estado.</div>`}
         </div>
@@ -614,7 +674,13 @@ function renderAssetCard(asset) {
         <div class="path">${escapeHtml(asset.storagePath || asset.path)}</div>
         <div class="asset-actions">
           <button class="small-button primary" data-correct-asset="${escapeHtml(asset.id)}">Corrigir</button>
-          <button class="small-button" data-validate-asset="${asset.id}" ${disabledAttr(state.busy)} title="Checa tamanho, alpha, fundo, margens, contagem de frames e gera relatorio tecnico.">${spinnerLabel(operationMatches("validate_asset", asset.id), "Validar", "Validando...")}</button>
+          <button class="small-button" data-validate-asset="${asset.id}" ${disabledAttr(state.busy)} title="Checa tamanho, alpha, fundo, margens, escala aparente, contagem de frames e gera relatorio tecnico.">${spinnerLabel(operationMatches("validate_asset", asset.id), "Validar", "Validando...")}</button>
+          ${(asset.animatedPreview || asset.path || asset.storagePath)
+            ? `<a class="small-button" href="/api/assets/${encodeURIComponent(asset.id)}/preview-slow.gif?fps=2" target="_blank" rel="noopener" title="Abre este GIF em 2 FPS para inspecionar cada frame com mais calma.">Ver lento (2 FPS)</a>`
+            : ""}
+          ${asset.status === "validation_failed"
+            ? `<button class="small-button warn" data-accept-asset="${asset.id}" ${disabledAttr(state.busy)} title="Aceita manualmente o asset e libera a continuidade, mantendo a falha no relatorio.">${spinnerLabel(operationMatches("accept_asset", asset.id), "Aceitar e continuar", "Aceitando...")}</button>`
+            : ""}
           ${asset.status === "technical_pass_pending_visual_approval"
             ? `<button class="small-button primary" data-approve-asset="${asset.id}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("approve_asset", asset.id), "Aprovar", "Aprovando...")}</button>`
             : ""}
@@ -623,6 +689,149 @@ function renderAssetCard(asset) {
       </div>
     </article>
   `;
+}
+
+function renderItemIcons() {
+  const allItems = itemIcons();
+  const filters = state.iconFilters;
+  const values = (field) => [...new Set(allItems.map((item) => item[field]).filter(Boolean))].sort();
+  const filtered = allItems.filter((item) => {
+    const search = filters.query.toLowerCase();
+    const text = `${item.itemKey} ${item.name} ${item.visualPrompt}`.toLowerCase();
+    return (!search || text.includes(search))
+      && (!filters.itemClass || item.itemClass === filters.itemClass)
+      && (!filters.family || item.family === filters.family)
+      && (!filters.slot || item.slot === filters.slot);
+  });
+  const selected = selectedItemIcon();
+  const selectedJobs = selected ? itemIconJobs(selected.itemKey) : [];
+  const approved = allItems.filter((item) => item.status === "approved").length;
+  const generated = allItems.filter((item) => item.path || item.storagePath).length;
+  const schemaMissing = state.data.itemIconsStatus === "schema_missing";
+  setTitle("Icones", "Catalogo de itens RPG, geracao e revisao visual");
+  app.innerHTML = `
+    ${schemaMissing ? `<div class="notice" style="margin-bottom:14px">As tabelas de icones ainda nao existem no Supabase. Execute <span class="path">supabase/item_icons_schema.sql</span> no SQL Editor e atualize esta tela.</div>` : ""}
+    <div class="grid three">
+      <div class="metric"><span>Itens no catalogo</span><strong>${allItems.length}</strong></div>
+      <div class="metric"><span>Icones gerados</span><strong>${generated}</strong></div>
+      <div class="metric"><span>Icones aprovados</span><strong>${approved}</strong></div>
+    </div>
+    <section class="panel" style="margin-top:14px">
+      <div class="panel-head">
+        <h2>Catalogo de icones</h2>
+        <div class="inline-controls">
+          <a class="small-button" href="/api/item-icons/template.csv" download="modelo-item-icons-dream-path.csv">Modelo CSV</a>
+          <button class="small-button" data-import-item-icons ${disabledAttr(state.busy || schemaMissing)}>Importar CSV</button>
+          <button class="small-button" data-refresh ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("refresh"), "Atualizar", "Atualizando...")}</button>
+        </div>
+      </div>
+      <input id="itemIconCsvInput" type="file" accept=".csv,text/csv" hidden>
+      <div class="panel-body filter-bar">
+        <input data-icon-filter="query" value="${escapeHtml(filters.query)}" placeholder="Buscar por nome, chave ou descricao">
+        <select data-icon-filter="itemClass"><option value="">Todas as classes</option>${values("itemClass").map((value) => `<option value="${escapeHtml(value)}" ${filters.itemClass === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+        <select data-icon-filter="family"><option value="">Todas as familias</option>${values("family").map((value) => `<option value="${escapeHtml(value)}" ${filters.family === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+        <select data-icon-filter="slot"><option value="">Todos os slots</option>${values("slot").map((value) => `<option value="${escapeHtml(value)}" ${filters.slot === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+      </div>
+      <div class="panel-body icon-grid">
+        ${filtered.map(renderItemIconCard).join("") || `<div class="empty">Nenhum item encontrado. Importe o CSV do catalogo para comecar.</div>`}
+      </div>
+    </section>
+    <div class="grid two" style="margin-top:14px">
+      <section class="panel">
+        <div class="panel-head"><h2>${selected ? "Gerar ou corrigir" : "Selecione um item"}</h2><span class="pill">PNG 512x512</span></div>
+        ${selected ? `
+          <form id="itemIconGenerationForm" class="panel-body chat-controls" data-item-key="${escapeHtml(selected.itemKey)}">
+            <div class="icon-editor-preview checker">${itemIconUrl(selected) ? `<img src="${itemIconUrl(selected)}" alt="${escapeHtml(selected.name)}">` : `<span class="missing-thumb">sem icone gerado</span>`}</div>
+            <div class="target-note"><strong>${escapeHtml(selected.name)}</strong> <span class="path">${escapeHtml(selected.itemKey)}</span><br>${escapeHtml(selected.visualPrompt || "Sem descricao visual no CSV.")}</div>
+            <div class="inline-controls">
+              <span class="pill ${badgeClass(selected.status)}">${escapeHtml(selected.status)}</span>
+              <span class="pill">versao ${selected.version}</span>
+              <label class="toggle"><input type="checkbox" name="useReferences" checked> referencias de estilo</label>
+            </div>
+            <textarea name="instruction" placeholder="Ex.: manter a forma e corrigir a empunhadura; trocar apenas o material para ferro gasto."></textarea>
+            <div class="inline-controls">
+              <button class="button" type="submit" ${disabledAttr(state.busy || schemaMissing)}>${spinnerLabel(operationMatches("generate_item_icon", selected.itemKey), selected.path || selected.storagePath ? "Enviar correcao" : "Gerar icone", "Gerando...")}</button>
+              ${selected.path || selected.storagePath ? `<button class="button secondary" type="button" data-validate-item-icon="${escapeHtml(selected.itemKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("validate_item_icon", selected.itemKey), "Validar", "Validando...")}</button>` : ""}
+              ${selected.status === "validation_failed" ? `<button class="small-button warn" type="button" data-accept-item-icon="${escapeHtml(selected.itemKey)}" ${disabledAttr(state.busy)}>Aceitar e continuar</button>` : ""}
+              ${selected.status === "technical_pass_pending_visual_approval" ? `<button class="small-button primary" type="button" data-approve-item-icon="${escapeHtml(selected.itemKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("approve_item_icon", selected.itemKey), "Aprovar", "Aprovando...")}</button>` : ""}
+            </div>
+          </form>
+          <div class="job-list">${selectedJobs.slice(0, 6).map(renderItemIconJob).join("") || `<div class="muted">Nenhuma tentativa registrada.</div>`}</div>
+        ` : `<div class="panel-body empty">Importe itens e selecione um card para gerar o primeiro icone.</div>`}
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Regras de geracao</h2><span class="pill ok">aplicadas automaticamente</span></div>
+        <div class="panel-body rule-list">
+          <p>Objeto unico, isolado e centralizado em canvas transparente 512x512.</p>
+          <p>Margem minima de ${ITEM_ICON_MIN_MARGIN_SAFE()} px, sem cortes, texto, personagem ou sombra de chao.</p>
+          <p>O prompt visual do CSV orienta o design; referencias anexadas servem somente para estilo, paleta e leitura pixel art.</p>
+          <p>Uma cor nova so e aplicada quando a cor for pedida na instrucao. Caso contrario, a cor da versao anterior e preservada.</p>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function ITEM_ICON_MIN_MARGIN_SAFE() {
+  return 48;
+}
+
+function renderItemIconCard(item) {
+  const preview = itemIconUrl(item);
+  const busy = operationMatches("generate_item_icon", item.itemKey);
+  return `
+    <article class="icon-card ${state.selectedItemKey === item.itemKey ? "selected" : ""}" data-select-item-icon="${escapeHtml(item.itemKey)}">
+      <button class="icon-card-select" type="button" data-select-item-icon="${escapeHtml(item.itemKey)}" aria-label="Selecionar ${escapeHtml(item.name)}">
+        <div class="icon-thumb checker">${preview ? `<img src="${preview}" alt="${escapeHtml(item.name)}">` : `<span class="missing-thumb">sem icone</span>`}</div>
+      </button>
+      <div class="icon-info">
+        <div class="icon-title"><h3>${escapeHtml(item.name)}</h3><span class="pill ${badgeClass(item.status)}">${escapeHtml(item.status)}</span></div>
+        <div class="path">${escapeHtml(item.itemKey)}</div>
+        <div class="icon-meta"><span class="pill">${escapeHtml(item.itemClass || "shared")}</span><span class="pill">${escapeHtml(item.family || "-")}</span><span class="pill">${escapeHtml(item.slot || "-")}</span></div>
+        <div class="icon-actions">
+          <button class="small-button primary" type="button" data-generate-item-icon="${escapeHtml(item.itemKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(busy, item.path || item.storagePath ? "Corrigir" : "Gerar", "Gerando...")}</button>
+          ${item.path || item.storagePath ? `<button class="small-button" type="button" data-validate-item-icon="${escapeHtml(item.itemKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("validate_item_icon", item.itemKey), "Validar", "Validando...")}</button>` : ""}
+          ${item.status === "technical_pass_pending_visual_approval" ? `<button class="small-button primary" type="button" data-approve-item-icon="${escapeHtml(item.itemKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("approve_item_icon", item.itemKey), "Aprovar", "Aprovando...")}</button>` : ""}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderItemIconJob(job) {
+  return `
+    <div class="job-row">
+      <span>#${escapeHtml(job.id)}</span>
+      <span class="pill ${badgeClass(job.status)}">${escapeHtml(job.status)}</span>
+      <span>${escapeHtml(job.instruction || "Geracao inicial")}</span>
+      ${job.outputPath ? `<span class="path">${escapeHtml(job.outputPath)}</span>` : ""}
+      ${job.error ? `<span class="job-error">${escapeHtml(job.error)}</span>` : ""}
+    </div>
+  `;
+}
+
+async function generateItemIcon(itemKey, instruction = "", useReferences = true) {
+  const item = itemIcons().find((entry) => entry.itemKey === itemKey);
+  if (!item) throw new Error("Item icon nao encontrado.");
+  state.selectedItemKey = itemKey;
+  state.view = "icons";
+  await runOperation(
+    {
+      type: "generate_item_icon",
+      id: itemKey,
+      label: item.path || item.storagePath ? `Corrigindo ${item.name}` : `Gerando ${item.name}`,
+      detail: "Gerando PNG transparente 512x512 e executando a validacao tecnica.",
+    },
+    () => api("/api/item-icons/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        itemKey,
+        sourceItemKey: item.path || item.storagePath ? item.itemKey : "",
+        instruction,
+        referenceIds: useReferences ? activeReferenceIds("") : [],
+      }),
+    }),
+  );
 }
 
 function renderReferences() {
@@ -717,7 +926,8 @@ async function generateState(character, stateName, instruction = null) {
   state.selectedCharacterId = character.id;
   state.reviewState = stateName;
   state.view = "review";
-  const sourceAsset = latestAssetForState(character.id, stateName);
+  // A new concept must come from the catalog and style references, not inherit an old visual version.
+  const sourceAsset = stateName === "concept" ? null : latestAssetForState(character.id, stateName);
   await runGenerationRequest({
     character,
     stateName,
@@ -834,7 +1044,19 @@ document.addEventListener("click", async (event) => {
     }
     if (target.dataset.selectCharacter) {
       state.selectedCharacterId = target.dataset.selectCharacter;
+      state.editingCharacterId = null;
       renderShell();
+      render();
+    }
+    if (target.dataset.editCharacter) {
+      state.selectedCharacterId = target.dataset.editCharacter;
+      state.editingCharacterId = target.dataset.editCharacter;
+      state.view = "characters";
+      renderShell();
+      render();
+    }
+    if (target.dataset.cancelEdit !== undefined) {
+      state.editingCharacterId = null;
       render();
     }
     if (target.dataset.openReviewState) {
@@ -878,7 +1100,7 @@ document.addEventListener("click", async (event) => {
           type: "export_character",
           id: characterId,
           label: "Exportando pacote",
-          detail: "Separando frames, incluindo previews e criando manifest.json.",
+          detail: "Montando references, states e a pasta runtime pronta para src/assets.",
         },
         () => downloadCharacterPackage(characterId),
         { reload: false },
@@ -922,6 +1144,7 @@ document.addEventListener("click", async (event) => {
         async () => {
           await api(`/api/characters/${encodeURIComponent(characterId)}`, { method: "DELETE" });
           state.pendingDeleteCharacterId = null;
+          if (state.editingCharacterId === characterId) state.editingCharacterId = null;
           if (state.selectedCharacterId === characterId) state.selectedCharacterId = null;
         },
       );
@@ -933,10 +1156,30 @@ document.addEventListener("click", async (event) => {
           type: "validate_asset",
           id: assetId,
           label: `Validando asset #${assetId}`,
-          detail: "Checando alpha, fundo, margens, baseline, tamanho e quantidade de frames.",
+          detail: "Checando alpha, fundo, margens, baseline, escala aparente, tamanho e quantidade de frames.",
         },
         () => api("/api/assets/validate", { method: "POST", body: JSON.stringify({ assetId }) }),
       );
+    }
+    if (target.dataset.acceptAsset) {
+      const assetId = Number(target.dataset.acceptAsset);
+      const confirmed = window.confirm(
+        "Aceitar este asset mesmo com falha na validacao tecnica? Os avisos continuarao no relatorio, mas o estado sera liberado para os proximos passos.",
+      );
+      if (confirmed) {
+        await runOperation(
+          {
+            type: "accept_asset",
+            id: assetId,
+            label: `Aceitando asset #${assetId}`,
+            detail: "Registrando a excecao e liberando a continuidade da producao.",
+          },
+          () => api("/api/assets/approve", {
+            method: "POST",
+            body: JSON.stringify({ assetId, allowValidationFailure: true }),
+          }),
+        );
+      }
     }
     if (target.dataset.approveAsset) {
       const assetId = Number(target.dataset.approveAsset);
@@ -965,6 +1208,56 @@ document.addEventListener("click", async (event) => {
         }),
       );
     }
+    if (target.dataset.generateItemIcon) {
+      await generateItemIcon(target.dataset.generateItemIcon);
+    }
+    if (target.dataset.selectItemIcon) {
+      state.selectedItemKey = target.dataset.selectItemIcon;
+      state.view = "icons";
+      renderShell();
+      render();
+    }
+    if (target.dataset.validateItemIcon) {
+      const itemKey = target.dataset.validateItemIcon;
+      await runOperation(
+        {
+          type: "validate_item_icon",
+          id: itemKey,
+          label: "Validando icone",
+          detail: "Checando PNG 512x512, alpha, margens e centralizacao.",
+        },
+        () => api("/api/item-icons/validate", { method: "POST", body: JSON.stringify({ itemKey }) }),
+      );
+    }
+    if (target.dataset.approveItemIcon) {
+      const itemKey = target.dataset.approveItemIcon;
+      await runOperation(
+        {
+          type: "approve_item_icon",
+          id: itemKey,
+          label: "Aprovando icone",
+          detail: "Revalidando o arquivo e liberando-o para uso no jogo.",
+        },
+        () => api("/api/item-icons/approve", { method: "POST", body: JSON.stringify({ itemKey }) }),
+      );
+    }
+    if (target.dataset.acceptItemIcon) {
+      const itemKey = target.dataset.acceptItemIcon;
+      if (window.confirm("Aceitar este icone mesmo com falha na validacao tecnica?")) {
+        await runOperation(
+          {
+            type: "approve_item_icon",
+            id: itemKey,
+            label: "Aceitando icone",
+            detail: "Registrando a excecao e liberando o icone.",
+          },
+          () => api("/api/item-icons/approve", {
+            method: "POST",
+            body: JSON.stringify({ itemKey, allowValidationFailure: true }),
+          }),
+        );
+      }
+    }
     if (target.dataset.syncCatalog !== undefined) {
       await runOperation(
         {
@@ -989,6 +1282,9 @@ document.addEventListener("click", async (event) => {
     if (target.dataset.importCsv !== undefined) {
       document.querySelector("#characterCsvInput")?.click();
     }
+    if (target.dataset.importItemIcons !== undefined) {
+      document.querySelector("#itemIconCsvInput")?.click();
+    }
     if (target.dataset.migrateSupabase !== undefined) {
       const result = await runOperation(
         {
@@ -998,7 +1294,7 @@ document.addEventListener("click", async (event) => {
         },
         () => api("/api/supabase/migrate-local", { method: "POST", body: "{}" }),
       );
-      alert(`Migracao concluida. Personagens: ${result.characters}. Assets: ${result.assets}. Referencias: ${result.references}.`);
+      alert(`Migracao concluida. Personagens: ${result.characters}. Assets: ${result.assets}. Referencias: ${result.references}. Icones: ${result.itemIcons || 0}.`);
     }
   } catch (error) {
     alert(error.message);
@@ -1014,6 +1310,36 @@ document.addEventListener("change", async (event) => {
     state.reviewState = event.target.value;
     state.correctionAssetId = null;
     render();
+  }
+  if (event.target?.dataset.iconFilter) {
+    state.iconFilters[event.target.dataset.iconFilter] = event.target.value;
+    render();
+  }
+  if (event.target?.id === "itemIconCsvInput") {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const csv = await file.text();
+      const result = await runOperation(
+        {
+          type: "import_item_icons",
+          label: "Importando catalogo de icones",
+          detail: "Criando ou atualizando os itens no banco ativo.",
+        },
+        () => api("/api/item-icons/import-csv", {
+          method: "POST",
+          body: JSON.stringify({ csv }),
+        }),
+      );
+      alert(`Importados: ${result.imported}. Criados: ${result.created}. Atualizados: ${result.updated}. Ignorados: ${result.skipped.length}.`);
+      event.target.value = "";
+    } catch (error) {
+      state.operation = null;
+      state.busy = false;
+      alert(error.message);
+      event.target.value = "";
+      render();
+    }
   }
   if (event.target?.id === "characterCsvInput") {
     const file = event.target.files?.[0];
@@ -1063,6 +1389,28 @@ document.addEventListener("submit", async (event) => {
         },
       );
     }
+    if (form.id === "editCharacterForm") {
+      const body = Object.fromEntries(new FormData(form).entries());
+      const characterId = form.dataset.characterId;
+      body.firstStage = Number(body.firstStage || 1);
+      await runOperation(
+        {
+          type: "update_character",
+          id: characterId,
+          label: "Salvando personagem",
+          detail: "Atualizando os dados usados nas proximas geracoes.",
+        },
+        async () => {
+          await api(`/api/characters/${encodeURIComponent(characterId)}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          });
+          state.selectedCharacterId = characterId;
+          state.editingCharacterId = null;
+          state.view = "characters";
+        },
+      );
+    }
     if (form.id === "newReferenceForm") {
       const body = Object.fromEntries(new FormData(form).entries());
       await runOperation(
@@ -1072,6 +1420,32 @@ document.addEventListener("submit", async (event) => {
           detail: "Salvando a imagem de referencia no banco ativo.",
         },
         () => api("/api/references", { method: "POST", body: JSON.stringify(body) }),
+      );
+    }
+    if (form.id === "itemIconGenerationForm") {
+      const itemKey = form.dataset.itemKey;
+      const item = itemIcons().find((entry) => entry.itemKey === itemKey);
+      if (!item) throw new Error("Item icon nao encontrado.");
+      const data = new FormData(form);
+      const instruction = String(data.get("instruction") || "").trim();
+      const sourceItemKey = item.path || item.storagePath ? item.itemKey : "";
+      state.selectedItemKey = itemKey;
+      await runOperation(
+        {
+          type: "generate_item_icon",
+          id: itemKey,
+          label: item.path || item.storagePath ? `Corrigindo ${item.name}` : `Gerando ${item.name}`,
+          detail: "Gerando PNG transparente 512x512 e executando a validacao tecnica.",
+        },
+        () => api("/api/item-icons/generate", {
+          method: "POST",
+          body: JSON.stringify({
+            itemKey,
+            sourceItemKey,
+            instruction,
+            referenceIds: data.get("useReferences") ? activeReferenceIds("") : [],
+          }),
+        }),
       );
     }
     if (form.id === "generationForm") {

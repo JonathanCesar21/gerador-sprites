@@ -5,6 +5,7 @@ import json
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 from typing import Iterable
 
 from PIL import Image
@@ -14,6 +15,8 @@ from PIL import Image
 class FrameReport:
     index: int
     bbox: tuple[int, int, int, int] | None
+    apparent_bbox: tuple[int, int, int, int] | None
+    apparent_height: int | None
     opaque_pixels: int
     component_count: int
     secondary_opaque_pixels: int
@@ -82,6 +85,44 @@ def alpha_bbox(frame: Image.Image, threshold: int) -> tuple[int, int, int, int] 
     return mask.getbbox()
 
 
+def dense_alpha_bbox(
+    frame: Image.Image,
+    threshold: int,
+    density_ratio: float,
+    min_pixels: int,
+) -> tuple[int, int, int, int] | None:
+    full_bbox = alpha_bbox(frame, threshold)
+    if full_bbox is None:
+        return None
+
+    left, top, right, bottom = full_bbox
+    pixels = frame.load()
+    column_counts = {x: 0 for x in range(left, right)}
+    row_counts = {y: 0 for y in range(top, bottom)}
+
+    for y in range(top, bottom):
+        for x in range(left, right):
+            if pixels[x, y][3] > threshold:
+                column_counts[x] += 1
+                row_counts[y] += 1
+
+    max_column = max(column_counts.values(), default=0)
+    max_row = max(row_counts.values(), default=0)
+    column_threshold = max(min_pixels, round(max_column * density_ratio))
+    row_threshold = max(min_pixels, round(max_row * density_ratio))
+    dense_columns = [x for x, count in column_counts.items() if count >= column_threshold]
+    dense_rows = [y for y, count in row_counts.items() if count >= row_threshold]
+    if not dense_columns or not dense_rows:
+        return full_bbox
+
+    return (
+        min(dense_columns),
+        min(dense_rows),
+        max(dense_columns) + 1,
+        max(dense_rows) + 1,
+    )
+
+
 def count_opaque(frame: Image.Image, threshold: int) -> int:
     alpha = frame.getchannel("A")
     data = alpha.get_flattened_data() if hasattr(alpha, "get_flattened_data") else alpha.getdata()
@@ -146,6 +187,8 @@ def frame_report(
     fringe_radius: int,
     max_edge_fringe_candidates: int,
     max_secondary_component_pixels: int,
+    scale_density_ratio: float,
+    scale_min_pixels: int,
 ) -> FrameReport:
     bbox = alpha_bbox(frame, alpha_threshold)
     opaque_pixels = count_opaque(frame, alpha_threshold)
@@ -158,6 +201,8 @@ def frame_report(
         return FrameReport(
             index=index,
             bbox=None,
+            apparent_bbox=None,
+            apparent_height=None,
             opaque_pixels=0,
             component_count=0,
             secondary_opaque_pixels=0,
@@ -171,6 +216,13 @@ def frame_report(
             warnings=["empty frame"],
         )
 
+    apparent_bbox = dense_alpha_bbox(
+        frame,
+        threshold=alpha_threshold,
+        density_ratio=scale_density_ratio,
+        min_pixels=scale_min_pixels,
+    )
+    apparent_height = apparent_bbox[3] - apparent_bbox[1] if apparent_bbox else None
     left, top, right, bottom = bbox
     width, height = frame.size
     margins = [left, top, width - right, height - bottom]
@@ -202,6 +254,8 @@ def frame_report(
     return FrameReport(
         index=index,
         bbox=bbox,
+        apparent_bbox=apparent_bbox,
+        apparent_height=apparent_height,
         opaque_pixels=opaque_pixels,
         component_count=component_count,
         secondary_opaque_pixels=secondary_opaque_pixels,
@@ -295,6 +349,8 @@ def asdict_reports(reports: Iterable[FrameReport]) -> list[dict]:
         {
             "index": report.index,
             "bbox": report.bbox,
+            "apparentBbox": report.apparent_bbox,
+            "apparentHeight": report.apparent_height,
             "opaquePixels": report.opaque_pixels,
             "componentCount": report.component_count,
             "secondaryOpaquePixels": report.secondary_opaque_pixels,
@@ -330,6 +386,10 @@ def main() -> int:
     parser.add_argument("--fringe-radius", default=2, type=int)
     parser.add_argument("--max-edge-fringe-candidates", default=96, type=int)
     parser.add_argument("--max-secondary-component-pixels", default=512, type=int)
+    parser.add_argument("--target-apparent-height", default=0, type=int)
+    parser.add_argument("--target-apparent-height-tolerance", default=18, type=int)
+    parser.add_argument("--scale-density-ratio", default=0.12, type=float)
+    parser.add_argument("--scale-min-pixels", default=6, type=int)
     parser.add_argument("--output-dir", default=Path("art-pipeline/previews"), type=Path)
     args = parser.parse_args()
 
@@ -361,6 +421,18 @@ def main() -> int:
 
     frames: list[Image.Image] = []
     reports: list[FrameReport] = []
+    max_apparent_height = None
+    min_apparent_height = None
+    median_apparent_height = None
+    scale_diagnostics = {
+        "availableFullBbox": [
+            max(0, frame_w - (args.min_margin * 2)),
+            max(0, args.expected_feet_y - args.min_margin + 1),
+        ],
+        "requiredFullBboxAtTarget": [],
+        "limitingFrames": [],
+        "limitingBy": [],
+    }
     if not failures or width % frame_w == 0 and height % frame_h == 0:
         frames = split_frames(image, args.frame_size)
         reports = [
@@ -376,6 +448,8 @@ def main() -> int:
                 fringe_radius=args.fringe_radius,
                 max_edge_fringe_candidates=args.max_edge_fringe_candidates,
                 max_secondary_component_pixels=args.max_secondary_component_pixels,
+                scale_density_ratio=args.scale_density_ratio,
+                scale_min_pixels=args.scale_min_pixels,
             )
             for index, frame in enumerate(frames)
         ]
@@ -406,6 +480,55 @@ def main() -> int:
                 warnings.append("frame bounding boxes vary by more than 20% in width")
             if max(heights) - min(heights) > frame_h * 0.2:
                 warnings.append("frame bounding boxes vary by more than 20% in height")
+            apparent_heights = [report.apparent_height for report in non_empty if report.apparent_height]
+            if apparent_heights:
+                max_apparent_height = max(apparent_heights)
+                min_apparent_height = min(apparent_heights)
+                median_apparent_height = median(apparent_heights)
+            if apparent_heights and args.target_apparent_height > 0:
+                apparent_delta = max(
+                    abs(max_apparent_height - args.target_apparent_height),
+                    abs(median_apparent_height - args.target_apparent_height),
+                )
+                if apparent_delta > args.target_apparent_height_tolerance:
+                    failures.append(
+                        "apparent body scale outside target: "
+                        f"dense height range {min_apparent_height}-{max_apparent_height}px, "
+                        f"median {median_apparent_height}px, "
+                        f"target {args.target_apparent_height}px +/- {args.target_apparent_height_tolerance}px",
+                    )
+                    limiting_reports = [
+                        report for report in non_empty
+                        if report.apparent_height == max_apparent_height and report.apparent_bbox and report.bbox
+                    ]
+                    available_width, available_height = scale_diagnostics["availableFullBbox"]
+                    for report in limiting_reports:
+                        body_height = report.apparent_height or 0
+                        full_width = report.bbox[2] - report.bbox[0]
+                        full_height = report.bbox[3] - report.bbox[1]
+                        required_width = round(full_width * args.target_apparent_height / body_height)
+                        required_height = round(full_height * args.target_apparent_height / body_height)
+                        overflow_axes = []
+                        if required_width > available_width:
+                            overflow_axes.append("width")
+                        if required_height > available_height:
+                            overflow_axes.append("height")
+                        scale_diagnostics["limitingFrames"].append(report.index)
+                        scale_diagnostics["requiredFullBboxAtTarget"].append({
+                            "frame": report.index,
+                            "size": [required_width, required_height],
+                            "overflow": overflow_axes,
+                        })
+                        for axis in overflow_axes:
+                            if axis not in scale_diagnostics["limitingBy"]:
+                                scale_diagnostics["limitingBy"].append(axis)
+                        if overflow_axes:
+                            failures.append(
+                                f"frame {report.index}: target body scale needs full silhouette "
+                                f"{required_width}x{required_height}px, but safe area allows "
+                                f"{available_width}x{available_height}px; change the pose/equipment "
+                                "instead of shrinking the body",
+                            )
 
     stem = f"{args.entity}-{args.state}"
     contact_path = output_dir / f"{stem}-contact.png"
@@ -432,6 +555,19 @@ def main() -> int:
         "runtimeSize": list(args.runtime_size),
         "expectedFrames": args.expected_frames or None,
         "frameCount": len(frames),
+        "scale": {
+            "targetApparentHeight": args.target_apparent_height or None,
+            "targetApparentHeightTolerance": args.target_apparent_height_tolerance if args.target_apparent_height > 0 else None,
+            "densityRatio": args.scale_density_ratio,
+            "minPixels": args.scale_min_pixels,
+            "maxApparentHeight": max_apparent_height,
+            "minApparentHeight": min_apparent_height,
+            "medianApparentHeight": median_apparent_height,
+            "availableFullBbox": scale_diagnostics["availableFullBbox"],
+            "requiredFullBboxAtTarget": scale_diagnostics["requiredFullBboxAtTarget"],
+            "limitingFrames": scale_diagnostics["limitingFrames"],
+            "limitingBy": scale_diagnostics["limitingBy"],
+        },
         "pass": not failures,
         "failures": failures,
         "warnings": sorted(set(warnings)),
