@@ -189,6 +189,7 @@ def frame_report(
     max_secondary_component_pixels: int,
     scale_density_ratio: float,
     scale_min_pixels: int,
+    check_feet_y: bool = True,
 ) -> FrameReport:
     bbox = alpha_bbox(frame, alpha_threshold)
     opaque_pixels = count_opaque(frame, alpha_threshold)
@@ -228,7 +229,7 @@ def frame_report(
     margins = [left, top, width - right, height - bottom]
     actual_min_margin = min(margins)
     feet_y = bottom - 1
-    feet_delta = abs(feet_y - expected_feet_y)
+    feet_delta = abs(feet_y - expected_feet_y) if check_feet_y else None
     edge_fringe_candidates = count_edge_fringe_candidates(
         frame,
         threshold=alpha_threshold,
@@ -238,13 +239,13 @@ def frame_report(
     )
     touches_edge = left <= 0 or top <= 0 or right >= width or bottom >= height
     pass_margin = actual_min_margin >= min_margin
-    pass_feet_y = feet_delta <= feet_tolerance
+    pass_feet_y = not check_feet_y or feet_delta <= feet_tolerance
 
     if touches_edge:
         warnings.append("opaque pixels touch frame edge")
     if not pass_margin:
         warnings.append(f"minimum transparent margin below {min_margin}px")
-    if not pass_feet_y:
+    if check_feet_y and not pass_feet_y:
         warnings.append(f"feet baseline differs from expected Y={expected_feet_y} by {feet_delta}px")
     if edge_fringe_candidates > max_edge_fringe_candidates:
         warnings.append(f"possible light matte fringe: {edge_fringe_candidates} edge pixels")
@@ -376,6 +377,7 @@ def main() -> int:
     parser.add_argument("--runtime-size", default="128x128", type=parse_size)
     parser.add_argument("--expected-feet-y", default=236, type=int)
     parser.add_argument("--feet-tolerance", default=8, type=int)
+    parser.add_argument("--skip-feet-baseline", action="store_true")
     parser.add_argument("--min-margin", default=16, type=int)
     parser.add_argument("--alpha-threshold", default=8, type=int)
     parser.add_argument("--preview-scale", default=4, type=int)
@@ -450,6 +452,7 @@ def main() -> int:
                 max_secondary_component_pixels=args.max_secondary_component_pixels,
                 scale_density_ratio=args.scale_density_ratio,
                 scale_min_pixels=args.scale_min_pixels,
+                check_feet_y=not args.skip_feet_baseline,
             )
             for index, frame in enumerate(frames)
         ]
@@ -459,7 +462,7 @@ def main() -> int:
                 failures.append(f"frame {report.index}: opaque pixels touch frame edge")
             if not report.pass_margin:
                 failures.append(f"frame {report.index}: transparent margin below {args.min_margin}px")
-            if not report.pass_feet_y:
+            if not args.skip_feet_baseline and not report.pass_feet_y:
                 failures.append(f"frame {report.index}: feet baseline outside tolerance")
             if report.secondary_opaque_pixels > args.max_secondary_component_pixels:
                 failures.append(f"frame {report.index}: large disconnected sprite fragments")
@@ -554,6 +557,7 @@ def main() -> int:
         "frameSize": [frame_w, frame_h],
         "runtimeSize": list(args.runtime_size),
         "expectedFrames": args.expected_frames or None,
+        "feetBaselineChecked": not args.skip_feet_baseline,
         "frameCount": len(frames),
         "scale": {
             "targetApparentHeight": args.target_apparent_height or None,

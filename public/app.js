@@ -9,6 +9,8 @@ const state = {
   correctionAssetId: null,
   selectedItemKey: null,
   iconFilters: { query: "", itemClass: "", family: "", slot: "" },
+  selectedSkillKey: null,
+  skillVfxFilters: { query: "", skillClass: "", family: "", vfxType: "", element: "" },
   pendingGeneration: null,
   operation: null,
 };
@@ -140,6 +142,22 @@ function itemIcons() {
 
 function itemIconJobs(itemKey) {
   return (state.data?.itemIconJobs || []).filter((job) => job.itemKey === itemKey);
+}
+
+function skillVfxItems() {
+  return state.data?.skillVfx || [];
+}
+
+function skillVfxJobs(skillKey) {
+  return (state.data?.skillVfxJobs || []).filter((job) => job.skillKey === skillKey);
+}
+
+function selectedSkillVfx() {
+  return skillVfxItems().find((skill) => skill.skillKey === state.selectedSkillKey) || skillVfxItems()[0] || null;
+}
+
+function skillVfxUrl(skill) {
+  return skill?.vfxUrl || skill?.url || (skill?.path ? mediaUrl(skill.path) : "");
 }
 
 function selectedItemIcon() {
@@ -336,6 +354,33 @@ async function downloadItemIconPackage() {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+async function downloadSkillVfxPackage() {
+  const response = await fetch("/api/skill-vfx/export.zip");
+  if (!response.ok) {
+    let message = "Falha ao exportar pacote de VFX.";
+    try {
+      message = (await response.json()).error || message;
+    } catch {
+      message = await response.text() || message;
+    }
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  const filename = filenameFromDisposition(
+    response.headers.get("Content-Disposition"),
+    "dream-path-skill-vfx.zip",
+  );
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 async function refreshData() {
   state.data = await api("/api/bootstrap");
   if (!state.selectedCharacterId && state.data.characters[0]) {
@@ -343,6 +388,9 @@ async function refreshData() {
   }
   if (!state.selectedItemKey && state.data.itemIcons?.[0]) {
     state.selectedItemKey = state.data.itemIcons[0].itemKey;
+  }
+  if (!state.selectedSkillKey && state.data.skillVfx?.[0]) {
+    state.selectedSkillKey = state.data.skillVfx[0].skillKey;
   }
   renderShell();
   render();
@@ -375,7 +423,7 @@ function renderShell() {
       ${escapeHtml(character.displayName)}
     </option>
   `).join("");
-  characterSelect.hidden = state.view === "icons";
+  characterSelect.hidden = state.view === "icons" || state.view === "skill-vfx";
 }
 
 function setTitle(title, subtitle = "") {
@@ -393,6 +441,7 @@ function render() {
   if (state.view === "references") renderReferences();
   if (state.view === "jobs") renderJobs();
   if (state.view === "icons") renderItemIcons();
+  if (state.view === "skill-vfx") renderSkillVfx();
   app.toggleAttribute("aria-busy", state.busy);
   if (state.operation) {
     app.insertAdjacentHTML("afterbegin", renderOperationNotice(state.operation));
@@ -876,6 +925,135 @@ function renderItemIconJob(job) {
   `;
 }
 
+function renderSkillVfx() {
+  const allSkills = skillVfxItems();
+  const pendingSkills = allSkills.filter((skill) => !skill.path && !skill.storagePath);
+  const filters = state.skillVfxFilters;
+  const values = (field) => [...new Set(allSkills.map((skill) => skill[field]).filter(Boolean))].sort();
+  const filtered = allSkills.filter((skill) => {
+    const search = filters.query.toLowerCase();
+    const text = `${skill.skillKey} ${skill.name} ${skill.visualPrompt} ${skill.element} ${skill.target}`.toLowerCase();
+    return (!search || text.includes(search))
+      && (!filters.skillClass || skill.skillClass === filters.skillClass)
+      && (!filters.family || skill.family === filters.family)
+      && (!filters.vfxType || skill.vfxType === filters.vfxType)
+      && (!filters.element || skill.element === filters.element);
+  });
+  const selected = selectedSkillVfx();
+  const selectedJobs = selected ? skillVfxJobs(selected.skillKey) : [];
+  const selectedError = readableJobError(selectedJobs.find((job) => job.error)?.error);
+  const generated = allSkills.filter((skill) => skill.path || skill.storagePath).length;
+  const approved = allSkills.filter((skill) => skill.status === "approved").length;
+  const schemaMissing = state.data.skillVfxStatus === "schema_missing";
+  setTitle("VFX Skills", "Sprites de efeitos visuais para as skills, no mesmo pipeline pixel art dos personagens");
+  app.innerHTML = `
+    ${schemaMissing ? `<div class="notice" style="margin-bottom:14px">As tabelas de VFX ainda nao existem no Supabase. Execute <span class="path">supabase/skill_vfx_schema.sql</span> no SQL Editor e atualize esta tela.</div>` : ""}
+    <div class="grid three">
+      <div class="metric"><span>Skills no catalogo</span><strong>${allSkills.length}</strong></div>
+      <div class="metric"><span>Sprites geradas</span><strong>${generated}</strong></div>
+      <div class="metric"><span>Sprites aprovadas</span><strong>${approved}</strong></div>
+    </div>
+    <section class="panel" style="margin-top:14px">
+      <div class="panel-head">
+        <h2>Catalogo de VFX</h2>
+        <div class="inline-controls">
+          <a class="small-button" href="/api/skill-vfx/template.csv" download="modelo-skill-vfx-dream-path.csv">Modelo CSV</a>
+          <button class="small-button" data-import-skill-vfx ${disabledAttr(state.busy || schemaMissing)}>Importar CSV</button>
+          <button class="small-button primary" data-export-skill-vfx ${disabledAttr(state.busy || schemaMissing)}>${spinnerLabel(operationMatches("export_skill_vfx"), "Exportar sprites", "Preparando...")}</button>
+          <button class="small-button primary" data-generate-all-skill-vfx ${disabledAttr(state.busy || schemaMissing || !pendingSkills.length)}>${spinnerLabel(operationMatches("generate_all_skill_vfx"), pendingSkills.length ? `Gerar todos (${pendingSkills.length})` : "Todos gerados", "Gerando...")}</button>
+          <button class="small-button" data-refresh ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("refresh"), "Atualizar", "Atualizando...")}</button>
+        </div>
+      </div>
+      <input id="skillVfxCsvInput" type="file" accept=".csv,text/csv" hidden>
+      <div class="panel-body filter-bar skill-filter-bar">
+        <input data-skill-vfx-filter="query" value="${escapeHtml(filters.query)}" placeholder="Buscar skill, elemento ou descricao">
+        <select data-skill-vfx-filter="skillClass"><option value="">Todas as classes</option>${values("skillClass").map((value) => `<option value="${escapeHtml(value)}" ${filters.skillClass === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+        <select data-skill-vfx-filter="family"><option value="">Todas as familias</option>${values("family").map((value) => `<option value="${escapeHtml(value)}" ${filters.family === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+        <select data-skill-vfx-filter="vfxType"><option value="">Todos os tipos</option>${values("vfxType").map((value) => `<option value="${escapeHtml(value)}" ${filters.vfxType === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+        <select data-skill-vfx-filter="element"><option value="">Todos os elementos</option>${values("element").map((value) => `<option value="${escapeHtml(value)}" ${filters.element === value ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select>
+      </div>
+      <div class="panel-body icon-grid skill-vfx-grid">
+        ${filtered.map(renderSkillVfxCard).join("") || `<div class="empty">Nenhuma skill encontrada. Importe o CSV de VFX para comecar.</div>`}
+      </div>
+    </section>
+    <div class="grid two" style="margin-top:14px">
+      <section class="panel">
+        <div class="panel-head"><h2>${selected ? "Gerar ou corrigir" : "Selecione uma skill"}</h2><span class="pill">sheet ${selected ? escapeHtml(selected.frameSize) : "256x256"}</span></div>
+        ${selected ? `
+          <form id="skillVfxGenerationForm" class="panel-body chat-controls" data-skill-key="${escapeHtml(selected.skillKey)}">
+            <div class="skill-vfx-editor-preview checker">${skillVfxPreviewUrl(selected) ? `<img src="${skillVfxPreviewUrl(selected)}" alt="${escapeHtml(selected.name)}">` : `<span class="missing-thumb">sem sprite gerada</span>`}</div>
+            <div class="target-note"><strong>${escapeHtml(selected.name)}</strong> <span class="path">${escapeHtml(selected.skillKey)}</span><br>${escapeHtml(selected.visualPrompt || "Sem descricao visual no CSV.")}</div>
+            <div class="inline-controls">
+              <span class="pill ${badgeClass(selected.status)}">${escapeHtml(selected.status)}</span>
+              <span class="pill">${selected.frameCount} frames / ${selected.fps} FPS</span>
+              <span class="pill">${escapeHtml(selected.grid)}</span>
+              <label class="toggle"><input type="checkbox" name="useReferences" checked> referencias de estilo</label>
+            </div>
+            ${selectedError ? `<div class="error-notice">${escapeHtml(selectedError)}</div>` : ""}
+            <textarea name="instruction" placeholder="Ex.: manter o nucleo de fogo; deixar o impacto maior no frame 4 e reduzir o rastro no frame final."></textarea>
+            <div class="inline-controls">
+              <button class="button" type="submit" ${disabledAttr(state.busy || schemaMissing)}>${spinnerLabel(operationMatches("generate_skill_vfx", selected.skillKey), selected.path || selected.storagePath ? "Enviar correcao" : "Gerar VFX", "Gerando...")}</button>
+              ${selected.path || selected.storagePath ? `<button class="button secondary" type="button" data-validate-skill-vfx="${escapeHtml(selected.skillKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("validate_skill_vfx", selected.skillKey), "Validar", "Validando...")}</button>` : ""}
+              ${selected.status === "validation_failed" ? `<button class="small-button warn" type="button" data-accept-skill-vfx="${escapeHtml(selected.skillKey)}" ${disabledAttr(state.busy)}>Aceitar e continuar</button>` : ""}
+              ${selected.status === "technical_pass_pending_visual_approval" ? `<button class="small-button primary" type="button" data-approve-skill-vfx="${escapeHtml(selected.skillKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("approve_skill_vfx", selected.skillKey), "Aprovar", "Aprovando...")}</button>` : ""}
+            </div>
+          </form>
+          <div class="job-list">${selectedJobs.slice(0, 6).map(renderSkillVfxJob).join("") || `<div class="muted">Nenhuma tentativa registrada.</div>`}</div>
+        ` : `<div class="panel-body empty">Importe skills e selecione um card para gerar o primeiro VFX.</div>`}
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Regras de producao</h2><span class="pill ok">aplicadas automaticamente</span></div>
+        <div class="panel-body rule-list">
+          <p>Uma animacao por skill, em sprite sheet transparente, com ${selected ? selected.frameCount : 6} frames e grade definida no CSV.</p>
+          <p>Cada efeito fica completamente dentro da propria celula, sem atravessar bordas, linhas de grade ou tocar outra celula.</p>
+          <p>A arte usa pixel art, contorno e disciplina de paleta compativeis com as referencias de personagens; nao inclui personagem, UI, texto ou chao.</p>
+          <p>O ZIP inclui a sheet master 256x256, frames individuais, sheet runtime 128x128, preview GIF, CSV, JSON e relatorios.</p>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function skillVfxPreviewUrl(skill) {
+  if (skill?.animatedPreviewUrl) return skill.animatedPreviewUrl;
+  if (skill?.animatedPreview) return mediaUrl(skill.animatedPreview);
+  return skillVfxUrl(skill);
+}
+
+function renderSkillVfxCard(skill) {
+  const preview = skillVfxPreviewUrl(skill);
+  const busy = operationMatches("generate_skill_vfx", skill.skillKey);
+  return `
+    <article class="icon-card skill-vfx-card ${state.selectedSkillKey === skill.skillKey ? "selected" : ""}">
+      <button class="icon-card-select" type="button" data-select-skill-vfx="${escapeHtml(skill.skillKey)}" aria-label="Selecionar ${escapeHtml(skill.name)}">
+        <div class="skill-vfx-thumb checker">${preview ? `<img src="${preview}" alt="${escapeHtml(skill.name)}">` : `<span class="missing-thumb">sem sprite</span>`}</div>
+      </button>
+      <div class="icon-info">
+        <div class="icon-title"><h3>${escapeHtml(skill.name)}</h3><span class="pill ${badgeClass(skill.status)}">${escapeHtml(skill.status)}</span></div>
+        <div class="path">${escapeHtml(skill.skillKey)}</div>
+        <div class="icon-meta"><span class="pill">${escapeHtml(skill.skillClass || "shared")}</span><span class="pill">${escapeHtml(skill.element || "-")}</span><span class="pill">${escapeHtml(skill.vfxType || "-")}</span><span class="pill">${skill.frameCount}f / ${skill.fps}fps</span></div>
+        <div class="icon-actions">
+          <button class="small-button primary" type="button" data-generate-skill-vfx="${escapeHtml(skill.skillKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(busy, skill.path || skill.storagePath ? "Corrigir" : "Gerar", "Gerando...")}</button>
+          ${skill.path || skill.storagePath ? `<button class="small-button" type="button" data-validate-skill-vfx="${escapeHtml(skill.skillKey)}" ${disabledAttr(state.busy)}>${spinnerLabel(operationMatches("validate_skill_vfx", skill.skillKey), "Validar", "Validando...")}</button>` : ""}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderSkillVfxJob(job) {
+  const error = readableJobError(job.error);
+  return `
+    <div class="job-row">
+      <span>#${escapeHtml(job.id)}</span>
+      <span class="pill ${badgeClass(job.status)}">${escapeHtml(job.status)}</span>
+      <span>${escapeHtml(job.instruction || "Geracao inicial")}</span>
+      ${job.outputPath ? `<span class="path">${escapeHtml(job.outputPath)}</span>` : ""}
+      ${error ? `<span class="job-error">${escapeHtml(error)}</span>` : ""}
+    </div>
+  `;
+}
+
 async function generateItemIcon(itemKey, instruction = "", useReferences = true) {
   const item = itemIcons().find((entry) => entry.itemKey === itemKey);
   if (!item) throw new Error("Item icon nao encontrado.");
@@ -947,6 +1125,76 @@ async function generateAllItemIcons() {
   alert(
     `Lote concluido. Processados: ${results.length}. Falhas: ${failed.length}.${stoppedEarly ? " O lote foi interrompido por um erro de creditos ou configuracao." : ""}`,
   );
+}
+
+async function generateSkillVfx(skillKey, instruction = "", useReferences = true) {
+  const skill = skillVfxItems().find((entry) => entry.skillKey === skillKey);
+  if (!skill) throw new Error("Skill VFX nao encontrada.");
+  state.selectedSkillKey = skillKey;
+  state.view = "skill-vfx";
+  await runOperation(
+    {
+      type: "generate_skill_vfx",
+      id: skillKey,
+      label: skill.path || skill.storagePath ? `Corrigindo ${skill.name}` : `Gerando ${skill.name}`,
+      detail: "Gerando sprite sheet transparente e executando a validacao tecnica dos frames.",
+    },
+    () => api("/api/skill-vfx/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        skillKey,
+        sourceSkillKey: skill.path || skill.storagePath ? skill.skillKey : "",
+        instruction,
+        referenceIds: useReferences ? activeReferenceIds("") : [],
+      }),
+    }),
+  );
+}
+
+async function generateAllSkillVfx() {
+  const pendingSkills = skillVfxItems().filter((skill) => !skill.path && !skill.storagePath);
+  if (!pendingSkills.length) {
+    alert("Todas as skills ja possuem uma sprite gerada.");
+    return;
+  }
+  if (!window.confirm(`Gerar ${pendingSkills.length} VFX? Cada skill fara uma chamada para a API de imagens.`)) return;
+
+  const results = await runOperation(
+    {
+      type: "generate_all_skill_vfx",
+      label: `Gerando 0/${pendingSkills.length} VFX`,
+      detail: "Processando as skills em sequencia e validando cada sprite sheet.",
+    },
+    async () => {
+      const results = [];
+      for (const [index, skill] of pendingSkills.entries()) {
+        state.operation.label = `Gerando ${index + 1}/${pendingSkills.length}: ${skill.name}`;
+        state.operation.detail = "A chamada atual pode levar alguns minutos.";
+        renderShell();
+        render();
+        try {
+          const job = await api("/api/skill-vfx/generate", {
+            method: "POST",
+            body: JSON.stringify({
+              skillKey: skill.skillKey,
+              sourceSkillKey: "",
+              instruction: "",
+              referenceIds: activeReferenceIds(""),
+            }),
+          });
+          results.push({ skill, job });
+          if (isBatchBlockingError(job?.error)) break;
+        } catch (error) {
+          results.push({ skill, error: error.message });
+          if (isBatchBlockingError(error.message)) break;
+        }
+      }
+      return results;
+    },
+  );
+  const failed = results.filter(({ job, error }) => error || job?.status === "failed" || job?.status === "awaiting_api_key");
+  const stoppedEarly = results.length < pendingSkills.length;
+  alert(`Lote concluido. Processados: ${results.length}. Falhas: ${failed.length}.${stoppedEarly ? " O lote foi interrompido por um erro de creditos ou configuracao." : ""}`);
 }
 
 function renderReferences() {
@@ -1339,6 +1587,69 @@ document.addEventListener("click", async (event) => {
     if (target.dataset.generateAllItemIcons !== undefined) {
       await generateAllItemIcons();
     }
+    if (target.dataset.generateSkillVfx) {
+      await generateSkillVfx(target.dataset.generateSkillVfx);
+    }
+    if (target.dataset.exportSkillVfx !== undefined) {
+      await runOperation(
+        {
+          type: "export_skill_vfx",
+          label: "Exportando VFX",
+          detail: "Montando sheets, frames individuais, previews, manifesto JSON e CSV do catalogo.",
+        },
+        downloadSkillVfxPackage,
+      );
+    }
+    if (target.dataset.generateAllSkillVfx !== undefined) {
+      await generateAllSkillVfx();
+    }
+    if (target.dataset.selectSkillVfx) {
+      state.selectedSkillKey = target.dataset.selectSkillVfx;
+      state.view = "skill-vfx";
+      renderShell();
+      render();
+    }
+    if (target.dataset.validateSkillVfx) {
+      const skillKey = target.dataset.validateSkillVfx;
+      await runOperation(
+        {
+          type: "validate_skill_vfx",
+          id: skillKey,
+          label: "Validando VFX",
+          detail: "Checando alpha, margens, quantidade de frames e consistencia da sheet.",
+        },
+        () => api("/api/skill-vfx/validate", { method: "POST", body: JSON.stringify({ skillKey }) }),
+      );
+    }
+    if (target.dataset.approveSkillVfx) {
+      const skillKey = target.dataset.approveSkillVfx;
+      await runOperation(
+        {
+          type: "approve_skill_vfx",
+          id: skillKey,
+          label: "Aprovando VFX",
+          detail: "Revalidando a sheet e liberando-a para exportacao.",
+        },
+        () => api("/api/skill-vfx/approve", { method: "POST", body: JSON.stringify({ skillKey }) }),
+      );
+    }
+    if (target.dataset.acceptSkillVfx) {
+      const skillKey = target.dataset.acceptSkillVfx;
+      if (window.confirm("Aceitar este VFX mesmo com falha na validacao tecnica?")) {
+        await runOperation(
+          {
+            type: "approve_skill_vfx",
+            id: skillKey,
+            label: "Aceitando VFX",
+            detail: "Registrando a excecao e liberando o VFX.",
+          },
+          () => api("/api/skill-vfx/approve", {
+            method: "POST",
+            body: JSON.stringify({ skillKey, allowValidationFailure: true }),
+          }),
+        );
+      }
+    }
     if (target.dataset.selectItemIcon) {
       state.selectedItemKey = target.dataset.selectItemIcon;
       state.view = "icons";
@@ -1413,6 +1724,9 @@ document.addEventListener("click", async (event) => {
     if (target.dataset.importItemIcons !== undefined) {
       document.querySelector("#itemIconCsvInput")?.click();
     }
+    if (target.dataset.importSkillVfx !== undefined) {
+      document.querySelector("#skillVfxCsvInput")?.click();
+    }
     if (target.dataset.migrateSupabase !== undefined) {
       const result = await runOperation(
         {
@@ -1422,7 +1736,7 @@ document.addEventListener("click", async (event) => {
         },
         () => api("/api/supabase/migrate-local", { method: "POST", body: "{}" }),
       );
-      alert(`Migracao concluida. Personagens: ${result.characters}. Assets: ${result.assets}. Referencias: ${result.references}. Icones: ${result.itemIcons || 0}.`);
+      alert(`Migracao concluida. Personagens: ${result.characters}. Assets: ${result.assets}. Referencias: ${result.references}. Icones: ${result.itemIcons || 0}. VFX: ${result.skillVfx || 0}.`);
     }
   } catch (error) {
     alert(error.message);
@@ -1443,6 +1757,10 @@ document.addEventListener("change", async (event) => {
     state.iconFilters[event.target.dataset.iconFilter] = event.target.value;
     render();
   }
+  if (event.target?.dataset.skillVfxFilter) {
+    state.skillVfxFilters[event.target.dataset.skillVfxFilter] = event.target.value;
+    render();
+  }
   if (event.target?.id === "itemIconCsvInput") {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -1455,6 +1773,32 @@ document.addEventListener("change", async (event) => {
           detail: "Criando ou atualizando os itens no banco ativo.",
         },
         () => api("/api/item-icons/import-csv", {
+          method: "POST",
+          body: JSON.stringify({ csv }),
+        }),
+      );
+      alert(`Importados: ${result.imported}. Criados: ${result.created}. Atualizados: ${result.updated}. Ignorados: ${result.skipped.length}.`);
+      event.target.value = "";
+    } catch (error) {
+      state.operation = null;
+      state.busy = false;
+      alert(error.message);
+      event.target.value = "";
+      render();
+    }
+  }
+  if (event.target?.id === "skillVfxCsvInput") {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const csv = await file.text();
+      const result = await runOperation(
+        {
+          type: "import_skill_vfx",
+          label: "Importando catalogo de VFX",
+          detail: "Criando ou atualizando as skills no banco ativo.",
+        },
+        () => api("/api/skill-vfx/import-csv", {
           method: "POST",
           body: JSON.stringify({ csv }),
         }),
@@ -1570,6 +1914,32 @@ document.addEventListener("submit", async (event) => {
           body: JSON.stringify({
             itemKey,
             sourceItemKey,
+            instruction,
+            referenceIds: data.get("useReferences") ? activeReferenceIds("") : [],
+          }),
+        }),
+      );
+    }
+    if (form.id === "skillVfxGenerationForm") {
+      const skillKey = form.dataset.skillKey;
+      const skill = skillVfxItems().find((entry) => entry.skillKey === skillKey);
+      if (!skill) throw new Error("Skill VFX nao encontrada.");
+      const data = new FormData(form);
+      const instruction = String(data.get("instruction") || "").trim();
+      const sourceSkillKey = skill.path || skill.storagePath ? skill.skillKey : "";
+      state.selectedSkillKey = skillKey;
+      await runOperation(
+        {
+          type: "generate_skill_vfx",
+          id: skillKey,
+          label: sourceSkillKey ? `Corrigindo ${skill.name}` : `Gerando ${skill.name}`,
+          detail: "Gerando sprite sheet transparente e executando a validacao tecnica dos frames.",
+        },
+        () => api("/api/skill-vfx/generate", {
+          method: "POST",
+          body: JSON.stringify({
+            skillKey,
+            sourceSkillKey,
             instruction,
             referenceIds: data.get("useReferences") ? activeReferenceIds("") : [],
           }),

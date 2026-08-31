@@ -46,6 +46,13 @@ const ITEM_ICON_BASE_PROMPT = "Ícone de item RPG 2D, fantasia medieval, objeto 
 const ITEM_ICON_CANVAS_SIZE = "512x512";
 const ITEM_ICON_GENERATION_SIZE = "1024x1024";
 const ITEM_ICON_MIN_MARGIN = Number(process.env.ITEM_ICON_MIN_MARGIN || 48);
+const SKILL_VFX_BASE_PROMPT = "Efeito visual de skill para RPG 2D em pixel art, fantasia medieval, sprite sheet com fundo transparente real, leitura clara em baixa resolucao, silhueta e contorno consistentes com as artes de personagens do Dream Path RPG.";
+const SKILL_VFX_GENERATION_SIZE = "1024x1024";
+const SKILL_VFX_DEFAULT_FRAME_SIZE = "256x256";
+const SKILL_VFX_DEFAULT_GRID = "3x2";
+const SKILL_VFX_DEFAULT_FRAMES = 6;
+const SKILL_VFX_DEFAULT_FPS = 12;
+const SKILL_VFX_MIN_MARGIN = Number(process.env.SKILL_VFX_MIN_MARGIN || 16);
 const supabase = SUPABASE_URL && SUPABASE_SECRET_KEY
   ? createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, {
     auth: {
@@ -320,6 +327,51 @@ function ensureSchema() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (item_key) REFERENCES item_icons(item_key) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS skill_vfx (
+      skill_key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      skill_class TEXT DEFAULT '',
+      family TEXT DEFAULT '',
+      vfx_type TEXT DEFAULT '',
+      element TEXT DEFAULT '',
+      target TEXT DEFAULT '',
+      frame_count INTEGER DEFAULT 6,
+      fps INTEGER DEFAULT 12,
+      grid TEXT DEFAULT '3x2',
+      frame_size TEXT DEFAULT '256x256',
+      visual_prompt TEXT DEFAULT '',
+      status TEXT DEFAULT 'planned',
+      version INTEGER DEFAULT 1,
+      path TEXT,
+      storage_bucket TEXT,
+      storage_path TEXT UNIQUE,
+      public_url TEXT,
+      raw_path TEXT,
+      validation_report TEXT,
+      contact_sheet TEXT,
+      animated_preview TEXT,
+      runtime_sheet TEXT,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS skill_vfx_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      skill_key TEXT NOT NULL,
+      status TEXT NOT NULL,
+      instruction TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      source_skill_key TEXT,
+      output_path TEXT,
+      raw_output_path TEXT,
+      validation_report TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (skill_key) REFERENCES skill_vfx(skill_key) ON DELETE CASCADE
     );
   `);
 
@@ -1069,6 +1121,8 @@ function getLocalDashboard() {
   const messages = db.prepare("SELECT * FROM messages ORDER BY id ASC").all();
   const itemIcons = db.prepare("SELECT * FROM item_icons ORDER BY family, item_class, item_key").all().map(hydrateItemIcon);
   const itemIconJobs = db.prepare("SELECT * FROM item_icon_jobs ORDER BY id DESC LIMIT 120").all().map(hydrateItemIconJob);
+  const skillVfx = db.prepare("SELECT * FROM skill_vfx ORDER BY family, skill_class, skill_key").all().map(hydrateSkillVfx);
+  const skillVfxJobs = db.prepare("SELECT * FROM skill_vfx_jobs ORDER BY id DESC LIMIT 120").all().map(hydrateSkillVfxJob);
 
   return {
     api: {
@@ -1087,6 +1141,9 @@ function getLocalDashboard() {
     itemIcons,
     itemIconJobs,
     itemIconsStatus: "ready",
+    skillVfx,
+    skillVfxJobs,
+    skillVfxStatus: "ready",
   };
 }
 
@@ -1530,6 +1587,43 @@ async function updateItemIconJobSupabase(id, changes) {
   return hydrateItemIconJob(data);
 }
 
+async function upsertSkillVfxSupabase(skill, preserveCurrent = false) {
+  let merged = skill;
+  if (preserveCurrent) {
+    const existing = assertSupabase(await supabase.from("skill_vfx").select("*").eq("skill_key", skill.skillKey).maybeSingle());
+    if (existing) merged = { ...hydrateSkillVfx(existing), ...skill };
+  }
+  const data = assertSupabase(await supabase.from("skill_vfx").upsert(toSkillVfxRow(merged), { onConflict: "skill_key" }).select().single());
+  return hydrateSkillVfx(data);
+}
+
+async function updateSkillVfxSupabase(skillKey, changes) {
+  const current = assertSupabase(await supabase.from("skill_vfx").select("*").eq("skill_key", skillKey).maybeSingle());
+  if (!current) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  const data = assertSupabase(await supabase.from("skill_vfx")
+    .update({ ...toSkillVfxRow({ ...hydrateSkillVfx(current), ...changes }), updated_at: now() })
+    .eq("skill_key", skillKey)
+    .select()
+    .single());
+  return hydrateSkillVfx(data);
+}
+
+async function insertSkillVfxJobSupabase(job) {
+  const data = assertSupabase(await supabase.from("skill_vfx_jobs").insert(toSkillVfxJobRow(job)).select().single());
+  return data.id;
+}
+
+async function updateSkillVfxJobSupabase(id, changes) {
+  const current = assertSupabase(await supabase.from("skill_vfx_jobs").select("*").eq("id", id).maybeSingle());
+  if (!current) throw Object.assign(new Error("Skill VFX job not found."), { statusCode: 404 });
+  const data = assertSupabase(await supabase.from("skill_vfx_jobs")
+    .update({ ...toSkillVfxJobRow({ ...hydrateSkillVfxJob(current), ...changes }), updated_at: now() })
+    .eq("id", id)
+    .select()
+    .single());
+  return hydrateSkillVfxJob(data);
+}
+
 async function getSupabaseItemIconData() {
   try {
     const iconRows = assertSupabase(await supabase.from("item_icons").select("*").order("family").order("item_class").order("item_key"));
@@ -1596,6 +1690,7 @@ async function syncLocalToSupabase() {
     assets: 0,
     references: 0,
     itemIcons: 0,
+    skillVfx: 0,
   };
 
   for (const character of local.characters) {
@@ -1679,6 +1774,43 @@ async function syncLocalToSupabase() {
     }, true);
     migrated.itemIcons += 1;
   }
+
+  try {
+    for (const skill of local.skillVfx || []) {
+      const storage = skill.path && existsSync(safeResolve(skill.path))
+        ? await uploadLocalFile(skill.path, `skill-vfx/${packageSlug(skill.skillKey)}/sheet.png`)
+        : null;
+      const raw = skill.rawPath && existsSync(safeResolve(skill.rawPath))
+        ? await uploadLocalFile(skill.rawPath, `skill-vfx/${packageSlug(skill.skillKey)}/raw.png`)
+        : null;
+      const report = skill.validationReport && existsSync(safeResolve(skill.validationReport))
+        ? await uploadLocalFile(skill.validationReport, `skill-vfx/${packageSlug(skill.skillKey)}/validation.json`)
+        : null;
+      const contactSheet = skill.contactSheet && existsSync(safeResolve(skill.contactSheet))
+        ? await uploadLocalFile(skill.contactSheet, `skill-vfx/${packageSlug(skill.skillKey)}/contact.png`)
+        : null;
+      const animatedPreview = skill.animatedPreview && existsSync(safeResolve(skill.animatedPreview))
+        ? await uploadLocalFile(skill.animatedPreview, `skill-vfx/${packageSlug(skill.skillKey)}/preview.gif`)
+        : null;
+      const runtimeSheet = skill.runtimeSheet && existsSync(safeResolve(skill.runtimeSheet))
+        ? await uploadLocalFile(skill.runtimeSheet, `skill-vfx/${packageSlug(skill.skillKey)}/runtime.png`)
+        : null;
+      await upsertSkillVfxSupabase({
+        ...skill,
+        storageBucket: storage?.storageBucket || skill.storageBucket,
+        storagePath: storage?.storagePath || skill.storagePath,
+        publicUrl: storage?.publicUrl || skill.publicUrl,
+        rawPath: raw?.storagePath || skill.rawPath,
+        validationReport: report?.storagePath || skill.validationReport,
+        contactSheet: contactSheet?.storagePath || skill.contactSheet,
+        animatedPreview: animatedPreview?.storagePath || skill.animatedPreview,
+        runtimeSheet: runtimeSheet?.storagePath || skill.runtimeSheet,
+      }, true);
+      migrated.skillVfx += 1;
+    }
+  } catch (error) {
+    if (classifySupabaseError(error).status !== "schema_missing") throw error;
+  }
   return { migrated: true, ...migrated };
 }
 
@@ -1691,6 +1823,7 @@ async function getSupabaseDashboard() {
   const jobs = assertSupabase(await supabase.from("jobs").select("*").order("id", { ascending: false }).limit(80)).map(hydrateJob);
   const messages = assertSupabase(await supabase.from("messages").select("*").order("id"));
   const itemIconData = await getSupabaseItemIconData();
+  const skillVfxData = await getSupabaseSkillVfxData();
 
   const assets = await Promise.all(assetRows.map(enrichAssetUrls));
   const states = await Promise.all(stateRows.map(enrichStateUrls));
@@ -1714,6 +1847,7 @@ async function getSupabaseDashboard() {
     jobs,
     messages,
     ...itemIconData,
+    ...skillVfxData,
   };
 }
 
@@ -2060,6 +2194,178 @@ function itemIconTemplateCsv() {
   return `${headers.join(",")}\r\n${example.map(csvEscape).join(",")}\r\n`;
 }
 
+function skillVfxTemplateCsv() {
+  const headers = ["skill_key", "nome", "classe", "familia", "tipo", "elemento", "alvo", "frames", "fps", "grade", "tamanho_frame", "prompt_visual"];
+  const example = [
+    "fireball_cast",
+    "Bola de Fogo",
+    "mage",
+    "arcane",
+    "projectile",
+    "fire",
+    "enemy",
+    "6",
+    "12",
+    "3x2",
+    "256x256",
+    "orbe de fogo laranja e vermelho com núcleo amarelo, faíscas e rastro curto, progressão de carga para lançamento",
+  ];
+  return `${headers.join(",")}\r\n${example.map(csvEscape).join(",")}\r\n`;
+}
+
+function parseDimensionSpec(value, fallback) {
+  const match = String(value || fallback).trim().match(/^(\d+)x(\d+)$/i);
+  if (!match) return fallback;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? `${width}x${height}` : fallback;
+}
+
+function skillVfxConfig(skill) {
+  const frameCount = Math.max(1, Number(skill.frameCount || skill.frame_count || skill.frames || SKILL_VFX_DEFAULT_FRAMES));
+  const fps = Math.max(1, Number(skill.fps || SKILL_VFX_DEFAULT_FPS));
+  const frameSize = parseDimensionSpec(skill.frameSize || skill.frame_size, SKILL_VFX_DEFAULT_FRAME_SIZE);
+  const grid = parseDimensionSpec(skill.grid, SKILL_VFX_DEFAULT_GRID);
+  const [columns, rows] = grid.split("x").map(Number);
+  if (frameCount > columns * rows) {
+    throw Object.assign(new Error(`A grade ${grid} nao comporta ${frameCount} frames.`), { statusCode: 400 });
+  }
+  return { frameCount, fps, frameSize, grid };
+}
+
+function normalizeSkillVfxFromCsv(row, headerMap) {
+  const value = (name) => String(row[headerMap.get(normalizeHeader(name))] ?? "").trim();
+  const name = value("nome");
+  const skillKey = value("skill_key") || generateIdFromName(name);
+  const raw = {
+    skillKey,
+    name,
+    skillClass: value("classe"),
+    family: value("familia"),
+    vfxType: value("tipo"),
+    element: value("elemento"),
+    target: value("alvo"),
+    frameCount: Number.parseInt(value("frames"), 10) || SKILL_VFX_DEFAULT_FRAMES,
+    fps: Number.parseInt(value("fps"), 10) || SKILL_VFX_DEFAULT_FPS,
+    grid: parseDimensionSpec(value("grade"), SKILL_VFX_DEFAULT_GRID),
+    frameSize: parseDimensionSpec(value("tamanho_frame"), SKILL_VFX_DEFAULT_FRAME_SIZE),
+    visualPrompt: value("prompt_visual"),
+  };
+  return { ...raw, ...skillVfxConfig(raw) };
+}
+
+function upsertSkillVfxLocal(skill, preserveCurrent = false) {
+  const existing = db.prepare("SELECT * FROM skill_vfx WHERE skill_key = ?").get(skill.skillKey);
+  const current = existing ? hydrateSkillVfx(existing) : null;
+  const merged = preserveCurrent && current ? { ...current, ...skill } : skill;
+  const config = skillVfxConfig(merged);
+  const row = toSkillVfxRow({ ...merged, ...config });
+  const stamp = now();
+  if (existing) {
+    db.prepare(`
+      UPDATE skill_vfx
+      SET name=?, skill_class=?, family=?, vfx_type=?, element=?, target=?, frame_count=?, fps=?, grid=?, frame_size=?,
+          visual_prompt=?, status=?, version=?, path=?, storage_bucket=?, storage_path=?, public_url=?, raw_path=?,
+          validation_report=?, contact_sheet=?, animated_preview=?, runtime_sheet=?, notes=?, updated_at=?
+      WHERE skill_key=?
+    `).run(
+      row.name, row.skill_class, row.family, row.vfx_type, row.element, row.target, row.frame_count, row.fps, row.grid, row.frame_size,
+      row.visual_prompt, row.status, row.version, row.path, row.storage_bucket, row.storage_path, row.public_url, row.raw_path,
+      row.validation_report, row.contact_sheet, row.animated_preview, row.runtime_sheet, row.notes, stamp, row.skill_key,
+    );
+  } else {
+    db.prepare(`
+      INSERT INTO skill_vfx (
+        skill_key, name, skill_class, family, vfx_type, element, target, frame_count, fps, grid, frame_size, visual_prompt,
+        status, version, path, storage_bucket, storage_path, public_url, raw_path, validation_report, contact_sheet,
+        animated_preview, runtime_sheet, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      row.skill_key, row.name, row.skill_class, row.family, row.vfx_type, row.element, row.target, row.frame_count, row.fps, row.grid, row.frame_size, row.visual_prompt,
+      row.status, row.version, row.path, row.storage_bucket, row.storage_path, row.public_url, row.raw_path, row.validation_report, row.contact_sheet,
+      row.animated_preview, row.runtime_sheet, row.notes, stamp, stamp,
+    );
+  }
+  return hydrateSkillVfx(db.prepare("SELECT * FROM skill_vfx WHERE skill_key = ?").get(row.skill_key));
+}
+
+function updateSkillVfxLocal(skillKey, changes) {
+  const current = db.prepare("SELECT * FROM skill_vfx WHERE skill_key = ?").get(skillKey);
+  if (!current) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  return upsertSkillVfxLocal({ ...hydrateSkillVfx(current), ...changes }, false);
+}
+
+function insertSkillVfxJobLocal(job) {
+  const row = toSkillVfxJobRow(job);
+  return Number(db.prepare(`
+    INSERT INTO skill_vfx_jobs (
+      skill_key, status, instruction, prompt, source_skill_key, output_path, raw_output_path,
+      validation_report, error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    row.skill_key, row.status, row.instruction, row.prompt, row.source_skill_key, row.output_path,
+    row.raw_output_path, row.validation_report, row.error, now(), now(),
+  ).lastInsertRowid);
+}
+
+function updateSkillVfxJobLocal(id, changes) {
+  const current = db.prepare("SELECT * FROM skill_vfx_jobs WHERE id = ?").get(id);
+  if (!current) throw Object.assign(new Error("Skill VFX job not found."), { statusCode: 404 });
+  const row = toSkillVfxJobRow({ ...hydrateSkillVfxJob(current), ...changes });
+  db.prepare(`
+    UPDATE skill_vfx_jobs
+    SET status=?, instruction=?, prompt=?, source_skill_key=?, output_path=?, raw_output_path=?, validation_report=?, error=?, updated_at=?
+    WHERE id=?
+  `).run(
+    row.status, row.instruction, row.prompt, row.source_skill_key, row.output_path, row.raw_output_path,
+    row.validation_report, row.error, now(), id,
+  );
+}
+
+function importSkillVfxFromCsv(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de VFX."), { statusCode: 400 });
+  }
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["skill_key", "nome", "classe", "familia", "tipo", "elemento", "alvo", "prompt_visual"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(normalizeHeader(header)));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV de VFX sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const imported = [];
+  const skipped = [];
+  db.exec("BEGIN");
+  try {
+    for (let index = 1; index < rows.length; index += 1) {
+      try {
+        const skill = normalizeSkillVfxFromCsv(rows[index], headerMap);
+        if (!skill.skillKey || !skill.name) {
+          skipped.push({ row: index + 1, reason: "skill_key ou nome vazio" });
+          continue;
+        }
+        const existing = db.prepare("SELECT skill_key FROM skill_vfx WHERE skill_key = ?").get(skill.skillKey);
+        upsertSkillVfxLocal(skill, true);
+        imported.push({ row: index + 1, skillKey: skill.skillKey, name: skill.name, action: existing ? "updated" : "created" });
+      } catch (error) {
+        skipped.push({ row: index + 1, reason: error.message });
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+  };
+}
+
 function normalizeItemIconFromCsv(row, headerMap) {
   const value = (name) => String(row[headerMap.get(normalizeHeader(name))] ?? "").trim();
   return {
@@ -2239,6 +2545,24 @@ function packageSlug(value, fallback = "character") {
     || fallback;
 }
 
+async function getSupabaseSkillVfxData() {
+  try {
+    const skillRows = assertSupabase(await supabase.from("skill_vfx").select("*").order("family").order("skill_class").order("skill_key"));
+    const jobRows = assertSupabase(await supabase.from("skill_vfx_jobs").select("*").order("id", { ascending: false }).limit(120));
+    return {
+      skillVfx: await Promise.all(skillRows.map((row) => enrichSkillVfxUrls(hydrateSkillVfx(row)))),
+      skillVfxJobs: jobRows.map(hydrateSkillVfxJob),
+      skillVfxStatus: "ready",
+    };
+  } catch (error) {
+    const classified = classifySupabaseError(error);
+    if (classified.status === "schema_missing") {
+      return { skillVfx: [], skillVfxJobs: [], skillVfxStatus: "schema_missing" };
+    }
+    throw error;
+  }
+}
+
 const ITEM_ICON_CSV_COLUMNS = [
   "item_key",
   "nome",
@@ -2281,6 +2605,148 @@ function itemIconExportMetadata(item) {
     notes: item.notes,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
+  };
+}
+
+async function importSkillVfxFromCsvSupabase(csvText) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    throw Object.assign(new Error("CSV precisa ter cabecalho e ao menos uma linha de VFX."), { statusCode: 400 });
+  }
+  const headerMap = new Map(rows[0].map((header, index) => [normalizeHeader(header), index]));
+  const requiredHeaders = ["skill_key", "nome", "classe", "familia", "tipo", "elemento", "alvo", "prompt_visual"];
+  const missingHeaders = requiredHeaders.filter((header) => !headerMap.has(normalizeHeader(header)));
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`CSV de VFX sem colunas obrigatorias: ${missingHeaders.join(", ")}`), { statusCode: 400 });
+  }
+
+  const imported = [];
+  const skipped = [];
+  for (let index = 1; index < rows.length; index += 1) {
+    const skill = normalizeSkillVfxFromCsv(rows[index], headerMap);
+    if (!skill.skillKey || !skill.name) {
+      skipped.push({ row: index + 1, reason: "skill_key ou nome vazio" });
+      continue;
+    }
+    const existing = assertSupabase(await supabase.from("skill_vfx").select("skill_key").eq("skill_key", skill.skillKey).maybeSingle());
+    await upsertSkillVfxSupabase(skill, true);
+    imported.push({ row: index + 1, skillKey: skill.skillKey, name: skill.name, action: existing ? "updated" : "created" });
+  }
+  return {
+    imported: imported.length,
+    created: imported.filter((item) => item.action === "created").length,
+    updated: imported.filter((item) => item.action === "updated").length,
+    skipped,
+    rows: imported,
+  };
+}
+
+async function enrichSkillVfxUrls(skill) {
+  const bucket = skill.storageBucket || SUPABASE_BUCKET;
+  const url = skill.publicUrl || await signedStorageUrl(bucket, skill.storagePath);
+  return {
+    ...skill,
+    url,
+    vfxUrl: url,
+    contactSheetUrl: await signedStorageUrl(bucket, skill.contactSheet),
+    animatedPreviewUrl: await signedStorageUrl(bucket, skill.animatedPreview),
+    runtimeSheetUrl: await signedStorageUrl(bucket, skill.runtimeSheet),
+    validationReportUrl: await signedStorageUrl(bucket, skill.validationReport),
+  };
+}
+
+function hydrateSkillVfx(row) {
+  return {
+    skillKey: row.skill_key,
+    name: row.name,
+    skillClass: row.skill_class || "",
+    family: row.family || "",
+    vfxType: row.vfx_type || "",
+    element: row.element || "",
+    target: row.target || "",
+    frameCount: Number(row.frame_count || SKILL_VFX_DEFAULT_FRAMES),
+    fps: Number(row.fps || SKILL_VFX_DEFAULT_FPS),
+    grid: row.grid || SKILL_VFX_DEFAULT_GRID,
+    frameSize: row.frame_size || SKILL_VFX_DEFAULT_FRAME_SIZE,
+    visualPrompt: row.visual_prompt || "",
+    status: row.status || "planned",
+    version: Number(row.version || 1),
+    path: row.path || null,
+    storageBucket: row.storage_bucket || null,
+    storagePath: row.storage_path || null,
+    publicUrl: row.public_url || null,
+    rawPath: row.raw_path || null,
+    validationReport: row.validation_report || null,
+    contactSheet: row.contact_sheet || null,
+    animatedPreview: row.animated_preview || null,
+    runtimeSheet: row.runtime_sheet || null,
+    notes: row.notes || "",
+    vfxUrl: row.public_url || null,
+    validationReportUrl: null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateSkillVfxJob(row) {
+  return {
+    id: row.id,
+    skillKey: row.skill_key,
+    status: row.status,
+    instruction: row.instruction,
+    prompt: row.prompt,
+    sourceSkillKey: row.source_skill_key || null,
+    outputPath: row.output_path || null,
+    rawOutputPath: row.raw_output_path || null,
+    validationReport: row.validation_report || null,
+    error: row.error || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toSkillVfxRow(skill) {
+  return {
+    skill_key: skill.skillKey || skill.skill_key,
+    name: skill.name || skill.nome || skill.skillKey || skill.skill_key,
+    skill_class: skill.skillClass || skill.skill_class || skill.classe || "",
+    family: skill.family || skill.familia || "",
+    vfx_type: skill.vfxType || skill.vfx_type || skill.tipo || "",
+    element: skill.element || skill.elemento || "",
+    target: skill.target || skill.alvo || "",
+    frame_count: Math.max(1, Number(skill.frameCount || skill.frame_count || skill.frames || SKILL_VFX_DEFAULT_FRAMES)),
+    fps: Math.max(1, Number(skill.fps || SKILL_VFX_DEFAULT_FPS)),
+    grid: skill.grid || SKILL_VFX_DEFAULT_GRID,
+    frame_size: skill.frameSize || skill.frame_size || SKILL_VFX_DEFAULT_FRAME_SIZE,
+    visual_prompt: skill.visualPrompt || skill.visual_prompt || skill.promptVisual || skill.prompt_visual || "",
+    status: skill.status || "planned",
+    version: Number(skill.version || 1),
+    path: skill.path || null,
+    storage_bucket: skill.storageBucket || skill.storage_bucket || null,
+    storage_path: skill.storagePath || skill.storage_path || null,
+    public_url: skill.publicUrl || skill.public_url || null,
+    raw_path: skill.rawPath || skill.raw_path || null,
+    validation_report: skill.validationReport || skill.validation_report || null,
+    contact_sheet: skill.contactSheet || skill.contact_sheet || null,
+    animated_preview: skill.animatedPreview || skill.animated_preview || null,
+    runtime_sheet: skill.runtimeSheet || skill.runtime_sheet || null,
+    notes: skill.notes || "",
+    updated_at: now(),
+  };
+}
+
+function toSkillVfxJobRow(job) {
+  return {
+    skill_key: job.skillKey || job.skill_key,
+    status: job.status || "queued",
+    instruction: job.instruction || "",
+    prompt: job.prompt || "",
+    source_skill_key: job.sourceSkillKey || job.source_skill_key || null,
+    output_path: job.outputPath || job.output_path || null,
+    raw_output_path: job.rawOutputPath || job.raw_output_path || null,
+    validation_report: job.validationReport || job.validation_report || null,
+    error: job.error || null,
+    updated_at: now(),
   };
 }
 
@@ -4542,6 +5008,472 @@ async function approveItemIconSupabase(itemKey, allowValidationFailure = false) 
   });
 }
 
+function localSkillVfxRecord(skillKey) {
+  const row = db.prepare("SELECT * FROM skill_vfx WHERE skill_key = ?").get(skillKey);
+  return row ? hydrateSkillVfx(row) : null;
+}
+
+async function remoteSkillVfxRecord(skillKey) {
+  const row = assertSupabase(await supabase.from("skill_vfx").select("*").eq("skill_key", skillKey).maybeSingle());
+  return row ? hydrateSkillVfx(row) : null;
+}
+
+async function localPathForRemoteSkillVfx(skill) {
+  if (skill.path && existsSync(safeResolve(skill.path))) return skill.path;
+  if (!skill.storagePath) return null;
+  return downloadStorageFile(
+    skill.storageBucket || SUPABASE_BUCKET,
+    skill.storagePath,
+    `.cache/supabase/${skill.storagePath}`,
+  );
+}
+
+function skillVfxPaths(skillKey, jobId, remote = false) {
+  const root = packageSlug(skillKey);
+  const base = remote ? `.cache/supabase/skill-vfx/${root}` : `art-pipeline/skills-vfx/${root}`;
+  return {
+    raw: `${base}/job-${jobId}-raw.png`,
+    output: `${base}/job-${jobId}.png`,
+    reportDir: `${base}/validation-${jobId}`,
+  };
+}
+
+function skillVfxPrompt(skill, instruction, referenceCount = 0) {
+  const config = skillVfxConfig(skill);
+  return [
+    SKILL_VFX_BASE_PROMPT,
+    `Crie exatamente uma sprite sheet de VFX com grade ${config.grid}, ${config.frameCount} frame(s), cada celula medindo ${config.frameSize}. A ordem dos frames deve ser da esquerda para a direita e de cima para baixo.`,
+    "Cada frame deve conter um unico efeito completo, com todos os pixels visiveis dentro da propria celula, sem tocar ou atravessar bordas de celulas vizinhas. Fundo deve ser alpha transparente real, sem preto, branco, tabuleiro, linhas de grade, moldura, texto, UI, personagem, mao, chao ou objeto extra.",
+    "Use formas pixel art nítidas, contorno controlado, poucos tons bem hierarquizados e leitura forte em 128x128. Mantenha o centro de massa do efeito consistente entre os frames e reserve margem transparente segura em cada celula.",
+    `Skill key: ${skill.skillKey}. Nome: ${skill.name}. Classe: ${skill.skillClass || "shared"}. Familia: ${skill.family || "shared"}. Tipo de VFX: ${skill.vfxType || "magical effect"}. Elemento: ${skill.element || "arcane"}. Alvo: ${skill.target || "enemy"}. FPS: ${config.fps}.`,
+    `Progressao visual: os primeiros frames devem apresentar antecipacao/carga, os frames centrais o pico do efeito e os frames finais a dissipacao, impacto ou recovery, conforme o tipo de VFX.`,
+    `Descricao visual do catalogo: ${skill.visualPrompt || "efeito magico legivel e consistente com a classe da skill"}.`,
+    instruction ? `Correcao ou direcao adicional do usuario: ${instruction}` : "Gere a primeira versao de producao desta skill.",
+    referenceCount ? "As imagens anexadas sao referencias SOMENTE de estilo. Copie linguagem de pixel art, disciplina de paleta, contorno e leitura de materiais, nunca personagens, cenarios ou objetos especificos." : "O efeito deve existir isolado, sem identidade de personagem.",
+  ].join("\n");
+}
+
+function prepareSkillVfx(input, output, skill) {
+  const config = skillVfxConfig(skill);
+  const result = runPython([
+    "art-pipeline/tools/prepare_vfx_sheet.py",
+    "--input", input,
+    "--output", output,
+    "--canvas-size", config.frameSize,
+    "--frames", String(config.frameCount),
+    "--grid", config.grid,
+    "--min-margin", String(SKILL_VFX_MIN_MARGIN),
+    "--background-tolerance", String(SPRITE_BACKGROUND_TOLERANCE),
+    "--contour-radius", "1",
+    "--background-color", SPRITE_BACKGROUND_COLOR,
+  ]);
+  if (result.code !== 0) throw new Error(`Prepare VFX failed: ${result.stderr || result.stdout}`);
+  return { ...result, warning: prepareWarningFromResult(result) };
+}
+
+function runSkillVfxValidation(input, outputDir, skill) {
+  const config = skillVfxConfig(skill);
+  const result = runPython([
+    "art-pipeline/tools/validate_sprite_asset.py",
+    "--input", input,
+    "--entity", skill.skillKey,
+    "--state", "vfx",
+    "--frame-size", config.frameSize,
+    "--runtime-size", "128x128",
+    "--fps", String(config.fps),
+    "--expected-frames", String(config.frameCount),
+    "--min-margin", String(SKILL_VFX_MIN_MARGIN),
+    "--skip-feet-baseline",
+    "--output-dir", outputDir,
+  ]);
+  const reportMatch = result.stdout.match(/\{[\s\S]*\}\s*$/);
+  if (!reportMatch) throw new Error(`VFX validation did not return JSON. ${result.stderr || result.stdout}`);
+  return JSON.parse(reportMatch[0]);
+}
+
+function skillVfxTechnicalIssue(validation, prepareWarning = null) {
+  return [prepareWarning, validation?.failures?.join("; "), validation?.warnings?.join("; ")]
+    .filter(Boolean)
+    .join(" ") || "Falha na validacao tecnica do VFX.";
+}
+
+function createSkillVfxJobPayload(skill, instruction, prompt, sourceSkillKey) {
+  return {
+    skillKey: skill.skillKey,
+    status: "queued",
+    instruction,
+    prompt,
+    sourceSkillKey: sourceSkillKey || null,
+  };
+}
+
+function persistSkillVfxResult(skill, jobId, paths, validation, prepareWarning, lockPalette) {
+  const technicalPass = Boolean(validation.pass) && !prepareWarning;
+  const status = technicalPass ? "technical_pass_pending_visual_approval" : "validation_failed";
+  const outputs = validation.outputs || {};
+  const changes = {
+    status,
+    version: skill.version + 1,
+    path: paths.output,
+    rawPath: paths.raw,
+    validationReport: outputs.report || null,
+    contactSheet: outputs.contactSheet || null,
+    animatedPreview: outputs.animatedPreviewUpscaled || outputs.animatedPreview || null,
+    runtimeSheet: outputs.runtimeSheet || null,
+    notes: `Gerado pelo job ${jobId}.${prepareWarning ? ` Prepare warning: ${prepareWarning}` : ""}${lockPalette ? " Paleta preservada da versao anterior." : ""}`,
+  };
+  return { technicalPass, status, changes, error: technicalPass ? null : skillVfxTechnicalIssue(validation, prepareWarning) };
+}
+
+async function createSkillVfxGenerationLocal(body) {
+  const skillKey = String(body.skillKey || "").trim();
+  const skill = localSkillVfxRecord(skillKey);
+  if (!skill) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  const instruction = String(body.instruction || "").trim();
+  const sourceSkillKey = String(body.sourceSkillKey || "").trim() || null;
+  const sourceSkill = sourceSkillKey ? localSkillVfxRecord(sourceSkillKey) : null;
+  const sourcePath = sourceSkill?.path && existsSync(safeResolve(sourceSkill.path)) ? sourceSkill.path : null;
+  const referencePaths = itemIconReferencePathsLocal(body.referenceIds || []);
+  const prompt = skillVfxPrompt(skill, instruction, referencePaths.length);
+  const jobId = insertSkillVfxJobLocal(createSkillVfxJobPayload(skill, instruction, prompt, sourceSkillKey));
+  updateSkillVfxLocal(skillKey, { status: "generating" });
+
+  if (!process.env.OPENAI_API_KEY) {
+    updateSkillVfxJobLocal(jobId, { status: "awaiting_api_key", error: "OPENAI_API_KEY is not configured." });
+    updateSkillVfxLocal(skillKey, { status: skill.status });
+    return hydrateSkillVfxJob(db.prepare("SELECT * FROM skill_vfx_jobs WHERE id = ?").get(jobId));
+  }
+
+  updateSkillVfxJobLocal(jobId, { status: "running" });
+  try {
+    const imageBuffer = await callOpenAIImage({
+      prompt,
+      imagePaths: [...(sourcePath ? [sourcePath] : []), ...referencePaths],
+      size: SKILL_VFX_GENERATION_SIZE,
+    });
+    const paths = skillVfxPaths(skillKey, jobId);
+    mkdirSync(resolve(safeResolve(paths.raw), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(paths.output), ".."), { recursive: true });
+    writeFileSync(safeResolve(paths.raw), imageBuffer);
+    const prepare = prepareSkillVfx(paths.raw, paths.output, skill);
+    const lockPalette = shouldLockPalette(instruction, sourcePath);
+    if (lockPalette) lockSpritePalette(paths.output, sourcePath);
+    const validation = runSkillVfxValidation(paths.output, paths.reportDir, skill);
+    const result = persistSkillVfxResult(skill, jobId, paths, validation, prepare.warning, lockPalette);
+    updateSkillVfxLocal(skillKey, result.changes);
+    updateSkillVfxJobLocal(jobId, {
+      status: result.status,
+      outputPath: paths.output,
+      rawOutputPath: paths.raw,
+      validationReport: validation.outputs?.report || null,
+      error: result.error,
+    });
+  } catch (error) {
+    updateSkillVfxLocal(skillKey, { status: "failed" });
+    updateSkillVfxJobLocal(jobId, { status: "failed", error: error.message });
+  }
+  return hydrateSkillVfxJob(db.prepare("SELECT * FROM skill_vfx_jobs WHERE id = ?").get(jobId));
+}
+
+async function createSkillVfxGenerationSupabase(body) {
+  const skillKey = String(body.skillKey || "").trim();
+  const skill = await remoteSkillVfxRecord(skillKey);
+  if (!skill) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  const instruction = String(body.instruction || "").trim();
+  const sourceSkillKey = String(body.sourceSkillKey || "").trim() || null;
+  const sourceSkill = sourceSkillKey ? await remoteSkillVfxRecord(sourceSkillKey) : null;
+  const sourcePath = sourceSkill ? await localPathForRemoteSkillVfx(sourceSkill) : null;
+  const referencePaths = await itemIconReferencePathsSupabase(body.referenceIds || []);
+  const prompt = skillVfxPrompt(skill, instruction, referencePaths.length);
+  const jobId = await insertSkillVfxJobSupabase(createSkillVfxJobPayload(skill, instruction, prompt, sourceSkillKey));
+  await updateSkillVfxSupabase(skillKey, { status: "generating" });
+
+  if (!process.env.OPENAI_API_KEY) {
+    await updateSkillVfxJobSupabase(jobId, { status: "awaiting_api_key", error: "OPENAI_API_KEY is not configured." });
+    await updateSkillVfxSupabase(skillKey, { status: skill.status });
+    return hydrateSkillVfxJob(assertSupabase(await supabase.from("skill_vfx_jobs").select("*").eq("id", jobId).single()));
+  }
+
+  await updateSkillVfxJobSupabase(jobId, { status: "running" });
+  try {
+    const imageBuffer = await callOpenAIImage({
+      prompt,
+      imagePaths: [...(sourcePath ? [sourcePath] : []), ...referencePaths],
+      size: SKILL_VFX_GENERATION_SIZE,
+    });
+    const paths = skillVfxPaths(skillKey, jobId, true);
+    mkdirSync(resolve(safeResolve(paths.raw), ".."), { recursive: true });
+    mkdirSync(resolve(safeResolve(paths.output), ".."), { recursive: true });
+    writeFileSync(safeResolve(paths.raw), imageBuffer);
+    const prepare = prepareSkillVfx(paths.raw, paths.output, skill);
+    const lockPalette = shouldLockPalette(instruction, sourcePath);
+    if (lockPalette) lockSpritePalette(paths.output, sourcePath);
+    const validation = runSkillVfxValidation(paths.output, paths.reportDir, skill);
+    const result = persistSkillVfxResult(skill, jobId, paths, validation, prepare.warning, lockPalette);
+    const outputs = validation.outputs || {};
+    const mainStorage = await uploadLocalFile(paths.output, `skill-vfx/${packageSlug(skillKey)}/job-${jobId}.png`);
+    const rawStorage = await uploadLocalFile(paths.raw, `skill-vfx/${packageSlug(skillKey)}/raw/job-${jobId}.png`);
+    const reportStorage = outputs.report
+      ? await uploadLocalFile(outputs.report, `skill-vfx/${packageSlug(skillKey)}/reports/job-${jobId}.json`)
+      : null;
+    const contactStorage = outputs.contactSheet
+      ? await uploadLocalFile(outputs.contactSheet, `skill-vfx/${packageSlug(skillKey)}/previews/job-${jobId}-contact.png`)
+      : null;
+    const animatedStorage = (outputs.animatedPreviewUpscaled || outputs.animatedPreview)
+      ? await uploadLocalFile(outputs.animatedPreviewUpscaled || outputs.animatedPreview, `skill-vfx/${packageSlug(skillKey)}/previews/job-${jobId}.gif`)
+      : null;
+    const runtimeStorage = outputs.runtimeSheet
+      ? await uploadLocalFile(outputs.runtimeSheet, `skill-vfx/${packageSlug(skillKey)}/runtime/job-${jobId}.png`)
+      : null;
+    await updateSkillVfxSupabase(skillKey, {
+      ...result.changes,
+      path: paths.output,
+      storageBucket: mainStorage.storageBucket,
+      storagePath: mainStorage.storagePath,
+      publicUrl: mainStorage.publicUrl,
+      rawPath: rawStorage.storagePath,
+      validationReport: reportStorage?.storagePath || null,
+      contactSheet: contactStorage?.storagePath || null,
+      animatedPreview: animatedStorage?.storagePath || null,
+      runtimeSheet: runtimeStorage?.storagePath || null,
+    });
+    await updateSkillVfxJobSupabase(jobId, {
+      status: result.status,
+      outputPath: mainStorage.storagePath,
+      rawOutputPath: rawStorage.storagePath,
+      validationReport: reportStorage?.storagePath || null,
+      error: result.error,
+    });
+  } catch (error) {
+    await updateSkillVfxSupabase(skillKey, { status: "failed" });
+    await updateSkillVfxJobSupabase(jobId, { status: "failed", error: error.message });
+  }
+  return hydrateSkillVfxJob(assertSupabase(await supabase.from("skill_vfx_jobs").select("*").eq("id", jobId).single()));
+}
+
+async function validateSkillVfxLocal(skillKey) {
+  const skill = localSkillVfxRecord(skillKey);
+  if (!skill) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  if (!skill.path || !existsSync(safeResolve(skill.path))) throw Object.assign(new Error("Arquivo do VFX nao encontrado."), { statusCode: 400 });
+  const validation = runSkillVfxValidation(skill.path, `art-pipeline/skills-vfx/${packageSlug(skillKey)}/manual-validation`, skill);
+  await updateSkillVfxLocal(skillKey, {
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    validationReport: validation.outputs?.report || skill.validationReport,
+    contactSheet: validation.outputs?.contactSheet || skill.contactSheet,
+    animatedPreview: validation.outputs?.animatedPreviewUpscaled || validation.outputs?.animatedPreview || skill.animatedPreview,
+    runtimeSheet: validation.outputs?.runtimeSheet || skill.runtimeSheet,
+  });
+  return validation;
+}
+
+async function validateSkillVfxSupabase(skillKey) {
+  const skill = await remoteSkillVfxRecord(skillKey);
+  if (!skill) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  const localPath = await localPathForRemoteSkillVfx(skill);
+  if (!localPath) throw Object.assign(new Error("Arquivo do VFX nao esta disponivel no Storage."), { statusCode: 400 });
+  const validation = runSkillVfxValidation(localPath, `.cache/supabase/skill-vfx/${packageSlug(skillKey)}/manual-validation`, skill);
+  const outputs = validation.outputs || {};
+  const uploaded = await uploadValidationOutputs(validation, `skill-vfx/${packageSlug(skillKey)}/manual-validation`);
+  await updateSkillVfxSupabase(skillKey, {
+    status: validation.pass ? "technical_pass_pending_visual_approval" : "validation_failed",
+    validationReport: uploaded.report || skill.validationReport,
+    contactSheet: uploaded.contactSheet || skill.contactSheet,
+    animatedPreview: uploaded.animatedPreviewUpscaled || uploaded.animatedPreview || skill.animatedPreview,
+    runtimeSheet: uploaded.runtimeSheet || skill.runtimeSheet,
+  });
+  return validation;
+}
+
+async function approveSkillVfxLocal(skillKey, allowValidationFailure = false) {
+  const validation = await validateSkillVfxLocal(skillKey);
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`VFX falhou na validacao: ${skillVfxTechnicalIssue(validation)}`), { statusCode: 400 });
+  }
+  return updateSkillVfxLocal(skillKey, {
+    status: "approved",
+    notes: allowValidationFailure ? "Aprovado manualmente apesar da falha tecnica." : localSkillVfxRecord(skillKey).notes,
+  });
+}
+
+async function approveSkillVfxSupabase(skillKey, allowValidationFailure = false) {
+  const validation = await validateSkillVfxSupabase(skillKey);
+  if (!validation.pass && !allowValidationFailure) {
+    throw Object.assign(new Error(`VFX falhou na validacao: ${skillVfxTechnicalIssue(validation)}`), { statusCode: 400 });
+  }
+  const skill = await remoteSkillVfxRecord(skillKey);
+  return updateSkillVfxSupabase(skillKey, {
+    status: "approved",
+    notes: allowValidationFailure ? "Aprovado manualmente apesar da falha tecnica." : skill.notes,
+  });
+}
+
+const SKILL_VFX_CSV_COLUMNS = [
+  "skill_key",
+  "nome",
+  "classe",
+  "familia",
+  "tipo",
+  "elemento",
+  "alvo",
+  "frames",
+  "fps",
+  "grade",
+  "tamanho_frame",
+  "prompt_visual",
+  "status",
+  "version",
+  "sprite_file",
+  "runtime_file",
+  "preview_file",
+  "validation_report_file",
+];
+
+function skillVfxExportMetadata(skill) {
+  return {
+    skillKey: skill.skillKey,
+    name: skill.name,
+    skillClass: skill.skillClass,
+    family: skill.family,
+    vfxType: skill.vfxType,
+    element: skill.element,
+    target: skill.target,
+    frameCount: skill.frameCount,
+    fps: skill.fps,
+    grid: skill.grid,
+    frameSize: skill.frameSize,
+    visualPrompt: skill.visualPrompt,
+    status: skill.status,
+    version: skill.version,
+    notes: skill.notes,
+    createdAt: skill.createdAt,
+    updatedAt: skill.updatedAt,
+  };
+}
+
+async function localPathForSkillVfxResource(skill, field, cacheName) {
+  const storageValue = field === "path" ? (skill.storagePath || skill[field]) : skill[field];
+  const localPath = existingLocalPath(skill[field]);
+  if (localPath || !storageValue || !shouldUseSupabase()) return localPath;
+  try {
+    return await downloadStorageFile(
+      skill.storageBucket || SUPABASE_BUCKET,
+      storageValue,
+      storageCachePath(`skill-vfx-${skill.skillKey}`, cacheName || storageValue),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function getSkillVfxExportRecords() {
+  if (shouldUseSupabase()) {
+    await seedSupabaseFromLocalIfEmpty();
+    const rows = assertSupabase(await supabase.from("skill_vfx").select("*").order("family").order("skill_class").order("skill_key"));
+    return { backend: "supabase", skills: rows.map(hydrateSkillVfx) };
+  }
+  return {
+    backend: "sqlite",
+    skills: db.prepare("SELECT * FROM skill_vfx ORDER BY family, skill_class, skill_key").all().map(hydrateSkillVfx),
+  };
+}
+
+async function buildSkillVfxExportSpec() {
+  const { backend, skills } = await getSkillVfxExportRecords();
+  const usedSlugs = new Set();
+  const exportSkills = [];
+  for (const [index, skill] of skills.entries()) {
+    const baseSlug = packageSlug(skill.skillKey, `skill-${index + 1}`);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (usedSlugs.has(slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    usedSlugs.add(slug);
+    const spritePath = await localPathForSkillVfxResource(skill, "path", `${slug}/sheet-master.png`);
+    const runtimePath = await localPathForSkillVfxResource(skill, "runtimeSheet", `${slug}/sheet-runtime.png`);
+    const previewPath = await localPathForSkillVfxResource(skill, "animatedPreview", `${slug}/preview.gif`);
+    const contactPath = await localPathForSkillVfxResource(skill, "contactSheet", `${slug}/contact.png`);
+    const reportPath = await localPathForSkillVfxResource(skill, "validationReport", `${slug}/validation.json`);
+    const rawPath = await localPathForSkillVfxResource(skill, "rawPath", `${slug}/raw.png`);
+    const metadata = skillVfxExportMetadata(skill);
+    exportSkills.push({
+      ...metadata,
+      sprite: spritePath ? { file: `sprites/${slug}/sheet-master.png`, downloadPath: `/api/skill-vfx/${encodeURIComponent(skill.skillKey)}/download` } : null,
+      runtimeSprite: runtimePath ? { file: `sprites/${slug}/sheet-runtime.png` } : null,
+      preview: previewPath ? { file: `sprites/${slug}/preview.gif` } : null,
+      contactSheet: contactPath ? { file: `sprites/${slug}/contact.png` } : null,
+      validationReport: reportPath ? { file: `validation/${slug}.json` } : null,
+      rawSource: rawPath ? { file: `raw/${slug}.png` } : null,
+      localPath: spritePath,
+      runtimeLocalPath: runtimePath,
+      previewLocalPath: previewPath,
+      contactLocalPath: contactPath,
+      validationReportLocalPath: reportPath,
+      rawLocalPath: rawPath,
+    });
+  }
+  return {
+    schemaVersion: 1,
+    packageType: "dream-path-skill-vfx",
+    exportedAt: now(),
+    backend,
+    spriteFormat: { defaultFrameSize: SKILL_VFX_DEFAULT_FRAME_SIZE, runtimeFrameSize: "128x128", format: "png", background: "transparent", layout: "horizontal runtime sheet" },
+    csvColumns: SKILL_VFX_CSV_COLUMNS,
+    skills: exportSkills,
+    missingSkills: exportSkills.filter((skill) => !skill.sprite).map((skill) => ({ skillKey: skill.skillKey, name: skill.name, status: skill.status })),
+  };
+}
+
+function publicSkillVfxExportManifest(spec) {
+  return {
+    schemaVersion: spec.schemaVersion,
+    packageType: spec.packageType,
+    exportedAt: spec.exportedAt,
+    backend: spec.backend,
+    spriteFormat: spec.spriteFormat,
+    csvColumns: spec.csvColumns,
+    package: {
+      zipPath: "/api/skill-vfx/export.zip",
+      manifestPath: "/api/skill-vfx/export-manifest",
+      spritesPath: "/api/skill-vfx/{skillKey}/download",
+      spritesFolder: "sprites",
+    },
+    skills: spec.skills.map(({ localPath, runtimeLocalPath, previewLocalPath, contactLocalPath, validationReportLocalPath, rawLocalPath, ...skill }) => ({
+      ...skill,
+      sprite: skill.sprite ? { ...skill.sprite, downloadUrl: skill.sprite.downloadPath } : null,
+    })),
+    missingSkills: spec.missingSkills,
+  };
+}
+
+async function createSkillVfxExportPackage() {
+  const spec = await buildSkillVfxExportSpec();
+  const exportDir = join(".cache", "exports", "skill-vfx");
+  const specPath = join(exportDir, "package-spec.json");
+  const outputPath = join(exportDir, "dream-path-skill-vfx.zip");
+  writeJson(safeResolve(specPath), spec);
+  const result = runPython([
+    "art-pipeline/tools/export_skill_vfx_package.py",
+    "--spec", specPath,
+    "--output", outputPath,
+  ]);
+  if (result.code !== 0) {
+    throw Object.assign(new Error(`Falha ao montar pacote de VFX: ${result.stderr || result.stdout}`), { statusCode: 500 });
+  }
+  return { spec, outputPath, filename: "dream-path-skill-vfx.zip" };
+}
+
+async function skillVfxFileForDownload(skillKey) {
+  const skill = shouldUseSupabase() ? await remoteSkillVfxRecord(skillKey) : localSkillVfxRecord(skillKey);
+  if (!skill) throw Object.assign(new Error("Skill VFX not found."), { statusCode: 404 });
+  const localPath = shouldUseSupabase()
+    ? await localPathForSkillVfxResource(skill, "path", `${packageSlug(skillKey)}/sheet-master.png`)
+    : existingLocalPath(skill.path);
+  if (!localPath) throw Object.assign(new Error("Arquivo do VFX nao encontrado."), { statusCode: 404 });
+  return { skill, localPath };
+}
+
 function persistCatalogFromDb() {
   const catalogPath = join(ROOT, "art-pipeline", "catalog", "monsters.json");
   const characters = db.prepare("SELECT * FROM characters ORDER BY family, first_stage, id").all().map(hydrateCharacter);
@@ -4765,6 +5697,74 @@ async function handleApi(req, res, url) {
     sendJson(res, 200, shouldUseSupabase()
       ? await approveItemIconSupabase(itemKey, body.allowValidationFailure === true)
       : await approveItemIconLocal(itemKey, body.allowValidationFailure === true));
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/skill-vfx/template.csv") {
+    sendCsv(res, "modelo-skill-vfx-dream-path.csv", skillVfxTemplateCsv());
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/skill-vfx/export-manifest") {
+    const spec = await buildSkillVfxExportSpec();
+    sendJson(res, 200, publicSkillVfxExportManifest(spec));
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/skill-vfx/export.zip") {
+    const packageResult = await createSkillVfxExportPackage();
+    sendDownload(
+      res,
+      packageResult.filename,
+      "application/zip",
+      readFileSync(safeResolve(packageResult.outputPath)),
+    );
+    return;
+  }
+
+  const skillVfxDownload = url.pathname.match(/^\/api\/skill-vfx\/([^/]+)\/download$/);
+  if (req.method === "GET" && skillVfxDownload) {
+    const { skill, localPath } = await skillVfxFileForDownload(decodeURIComponent(skillVfxDownload[1]));
+    sendDownload(
+      res,
+      `${packageSlug(skill.skillKey, "skill-vfx")}.png`,
+      "image/png",
+      readFileSync(safeResolve(localPath)),
+    );
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/skill-vfx/import-csv") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await importSkillVfxFromCsvSupabase(body.csv)
+      : importSkillVfxFromCsv(body.csv));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/skill-vfx/generate") {
+    const body = await parseBody(req);
+    sendJson(res, 200, shouldUseSupabase()
+      ? await createSkillVfxGenerationSupabase(body)
+      : await createSkillVfxGenerationLocal(body));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/skill-vfx/validate") {
+    const body = await parseBody(req);
+    const skillKey = String(body.skillKey || "").trim();
+    sendJson(res, 200, shouldUseSupabase()
+      ? await validateSkillVfxSupabase(skillKey)
+      : await validateSkillVfxLocal(skillKey));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/skill-vfx/approve") {
+    const body = await parseBody(req);
+    const skillKey = String(body.skillKey || "").trim();
+    sendJson(res, 200, shouldUseSupabase()
+      ? await approveSkillVfxSupabase(skillKey, body.allowValidationFailure === true)
+      : await approveSkillVfxLocal(skillKey, body.allowValidationFailure === true));
     return;
   }
 
